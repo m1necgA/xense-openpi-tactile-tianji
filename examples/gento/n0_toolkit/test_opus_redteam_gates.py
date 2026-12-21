@@ -658,3 +658,50 @@ def test_redteam_p0_1_n0_contract_rejects_wrong_types_unverified_step_and_reconn
     finally:
         ws.close()
         good_server.stop()
+
+
+def test_redteam_r2_p0_1_default_k8_reconnect_flushes_cached_queue_zero_stale_actions() -> None:
+    """Codex Round-2 P0-1 exact counterexample: default execute_k=8 with 7 cached actions remaining.
+    After disconnect + server contract drift + reconnect, step() MUST flush the cached queue and
+    raise IMMEDIATELY with 0 cached actions returned after drift."""
+    base_policy = n0_client.MockN0Policy()
+    server = n0_client.MockN0WebsocketPolicyServer(
+        base_policy,
+        metadata={"actions_are_absolute": True, "tactile_baseline_owner": "client", "action_horizon": 50},
+    ).start()
+    ws = n0_client.WebsocketPolicyClient(server.host, server.port)
+    tac = {k: np.full((8, 8, 3), 5, dtype=np.uint8) for k in n0_client.TACTILE_KEYS}
+    state20 = np.zeros(20, dtype=np.float64)
+    state20[3:9] = [1, 0, 0, 0, 1, 0]
+    state20[13:19] = [1, 0, 0, 0, 1, 0]
+    try:
+        client = n0_client.GentoN0Client(ws, action_contract=n0_client.ACTION_CONTRACT_ABSOLUTE)
+        assert client.execute_k == 8
+        client.start(tac)
+        # 1. First step fetches 8-action chunk and pops 1 -> 7 cached actions remain
+        _ = client.step(state20, tac)
+        assert server.infer_count == 1
+        assert not client.executor.needs_chunk
+
+        # 2. Disconnect, flip server contract to RelRot, and reconnect (generation 1 -> 2)
+        ws.close()
+        server.metadata = {
+            "actions_are_absolute": False,
+            "tactile_baseline_owner": "client",
+            "action_horizon": 50,
+        }
+        ws.connect()
+        assert ws._connect_generation == 2
+
+        # 3. Next step() MUST detect drift BEFORE popping any of the 7 cached actions!
+        cached_returned_after_drift = 0
+        with pytest.raises(ValueError, match="skip restoration"):
+            client.step(state20, tac)
+            cached_returned_after_drift += 1
+        assert cached_returned_after_drift == 0
+        assert client.executor.needs_chunk is True
+        assert client.executor._last_action is None
+        assert server.infer_count == 1
+    finally:
+        ws.close()
+        server.stop()

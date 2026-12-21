@@ -461,12 +461,24 @@ class GentoN0Client:
         self._verified_generation = int(getattr(self.policy, "_connect_generation", 0))
 
     def _ensure_server_verified(self) -> None:
-        """Fail-closed: verify metadata before first inference and after every reconnect."""
+        """Fail-closed: verify metadata before first inference and after every reconnect.
+
+        If a WebSocket client disconnects or reconnects (bumping ``_connect_generation``),
+        any cached actions and chunk-boundary blend state are wiped immediately before
+        re-verifying the server contract so zero stale actions can ever be emitted.
+        """
         if isinstance(self.policy, WebsocketPolicyClient):
-            if self.policy._conn is None:
-                self.policy.connect()
             gen = int(self.policy._connect_generation)
-            if self._verified_metadata is None or self._verified_generation != gen:
+            needs_reconnect = self.policy._conn is None
+            drifted = (
+                needs_reconnect
+                or self._verified_metadata is None
+                or self._verified_generation != gen
+            )
+            if drifted:
+                self.executor.reset()
+                if needs_reconnect:
+                    self.policy.connect()
                 if self.policy.metadata is None:
                     raise RuntimeError("UNVERIFIED SERVER: WebSocket client has no server metadata")
                 self.verify_server(self.policy.metadata)
@@ -474,6 +486,7 @@ class GentoN0Client:
 
         gen = int(getattr(self.policy, "_connect_generation", 0))
         if self._verified_metadata is None or self._verified_generation != gen:
+            self.executor.reset()
             policy_meta = getattr(self.policy, "metadata", None)
             if isinstance(policy_meta, Mapping):
                 self.verify_server(policy_meta)
@@ -509,12 +522,14 @@ class GentoN0Client:
         rgb_frames: Mapping[str, np.ndarray] | None = None,
     ) -> np.ndarray:
         observation = self.build_observation(state, tactile_frames, prompt, rgb_frames=rgb_frames)
+        # Check connection generation & contract BEFORE popping any cached action!
+        self._ensure_server_verified()
         if self.executor.needs_chunk:
-            self._ensure_server_verified()
             result = self.policy.infer(observation)
             # Guard against an internal reconnect during infer() changing the server contract
             if isinstance(self.policy, WebsocketPolicyClient):
                 if self._verified_generation != int(self.policy._connect_generation):
+                    self.executor.reset()
                     self.verify_server(self.policy.metadata or {})
             chunk = np.asarray(result["actions"])
             if self.action_contract == ACTION_CONTRACT_RELROT:

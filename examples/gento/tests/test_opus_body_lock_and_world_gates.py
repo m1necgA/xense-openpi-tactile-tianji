@@ -308,3 +308,95 @@ def test_redteam_p0_3_p0_4_p0_5_strict_config_bools_future_watchdog_joint_gate_a
     )
     with pytest.raises(ValueError, match="missing/non-contiguous"):
         replay.load_lerobot_episode(gap_dir, 0)
+
+    # Codex Round-2 P0-5: cross-shard mixed timestamps ([NaN, missing column]), duplicate [0.0, 0.0], decreasing [0.1, 0.0]
+    eq_ts_dir = tmp_path / "eq_ts"
+    (eq_ts_dir / "data" / "chunk-000").mkdir(parents=True)
+    pq.write_table(
+        pa.table(
+            {
+                "episode_index": [0, 0],
+                "frame_index": [0, 1],
+                "timestamp": [0.0, 0.0],
+                "observation.state": [r.tolist() for r in ep[:2]],
+            }
+        ),
+        eq_ts_dir / "data" / "chunk-000" / "file-000.parquet",
+    )
+    with pytest.raises(ValueError, match="strictly increasing"):
+        replay.load_lerobot_episode(eq_ts_dir, 0)
+
+    dec_ts_dir = tmp_path / "dec_ts"
+    (dec_ts_dir / "data" / "chunk-000").mkdir(parents=True)
+    pq.write_table(
+        pa.table(
+            {
+                "episode_index": [0, 0],
+                "frame_index": [0, 1],
+                "timestamp": [0.1, 0.0],
+                "observation.state": [r.tolist() for r in ep[:2]],
+            }
+        ),
+        dec_ts_dir / "data" / "chunk-000" / "file-000.parquet",
+    )
+    with pytest.raises(ValueError, match="strictly increasing"):
+        replay.load_lerobot_episode(dec_ts_dir, 0)
+
+    mixed_dir = tmp_path / "mixed_shard_ts"
+    (mixed_dir / "data" / "chunk-000").mkdir(parents=True)
+    pq.write_table(
+        pa.table(
+            {
+                "episode_index": [0],
+                "frame_index": [0],
+                "timestamp": [float("nan")],
+                "observation.state": [ep[0].tolist()],
+            }
+        ),
+        mixed_dir / "data" / "chunk-000" / "file-000.parquet",
+    )
+    pq.write_table(
+        pa.table(
+            {
+                "episode_index": [0],
+                "frame_index": [1],
+                "observation.state": [ep[1].tolist()],
+            }
+        ),
+        mixed_dir / "data" / "chunk-000" / "file-001.parquet",
+    )
+    with pytest.raises(ValueError, match="inconsistent/mixed timestamp"):
+        replay.load_lerobot_episode(mixed_dir, 0)
+
+    # Codex Round-2 P0-2 wiring: TianjiReplay.run enforces expected_body_targets and expected_body_session_id
+    names = list(body_lock.BODY_JOINT_NAMES)
+    approved = {"lift": 0.15, "waist_pitch": 0.0, "waist_yaw": 0.0, "head_yaw": 0.0, "head_pitch": 0.0}
+    rec = body_lock.verify_and_write_receipt(
+        approved, names, [approved[n] for n in names], active_arm_publishers=[], session_id="sess-A"
+    )
+    exec_gates = safety_gates.SafetyGates(safety_gates.SafetyConfig(dry_run=False, execute=True, speed_scale=1.0))
+    runner = replay.TianjiReplay(backend, exec_gates, fps=1000.0)
+    with pytest.raises(safety_gates.SafetyGateError, match="approved pose"):
+        runner.run(
+            ep,
+            paced=False,
+            body_lock_receipt=rec,
+            expected_body_targets={**approved, "lift": 0.30},
+            expected_body_session_id="sess-A",
+        )
+    with pytest.raises(safety_gates.SafetyGateError, match="session_id"):
+        runner.run(
+            ep,
+            paced=False,
+            body_lock_receipt=rec,
+            expected_body_targets=approved,
+            expected_body_session_id="sess-B",
+        )
+    res_bound = runner.run(
+        ep,
+        paced=False,
+        body_lock_receipt=rec,
+        expected_body_targets=approved,
+        expected_body_session_id="sess-A",
+    )
+    assert res_bound["submitted"] == len(res_bound["plan"])

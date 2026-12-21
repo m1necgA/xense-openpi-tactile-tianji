@@ -222,12 +222,17 @@ def load_lerobot_episode(dataset_dir: str | Path, episode_index: int = 0) -> np.
             f"(start={frame_indices[0]}, end={frame_indices[-1]}, count={len(frame_indices)})"
         )
     timestamps = [item[1] for item in rows if item[1] is not None]
-    if len(timestamps) == len(rows) and len(timestamps) >= 2:
+    if 0 < len(timestamps) < len(rows):
+        raise ValueError(
+            f"episode {target_ep} has inconsistent/mixed timestamp column across shards "
+            f"({len(timestamps)}/{len(rows)} rows have timestamps)"
+        )
+    if timestamps:
         ts_arr = np.asarray(timestamps, dtype=np.float64)
         if not np.all(np.isfinite(ts_arr)):
             raise ValueError(f"episode {target_ep} contains non-finite timestamps")
-        if np.any(np.diff(ts_arr) < -1e-9):
-            raise ValueError(f"episode {target_ep} has non-monotonic timestamps")
+        if len(ts_arr) >= 2 and np.any(np.diff(ts_arr) <= 0.0):
+            raise ValueError(f"episode {target_ep} timestamps must be strictly increasing")
     arr = np.stack([item[2] for item in rows], axis=0)
     if not np.all(np.isfinite(arr)):
         raise ValueError(f"episode {target_ep} observation.state contains NaN/Inf")
@@ -283,6 +288,8 @@ class TianjiReplay:
         paced: bool = True,
         body_lock_receipt: BodyLockReceipt | dict[str, Any] | str | Path | None = None,
         require_body_lock: bool = False,
+        expected_body_targets: dict[str, float] | None = None,
+        expected_body_session_id: str | None = None,
     ) -> dict[str, Any]:
         rate_hz = float(self.fps if fps is None else fps)
         period_s = 1.0 / rate_hz
@@ -305,6 +312,8 @@ class TianjiReplay:
             must_check_body_lock = (
                 bool(require_body_lock)
                 or (body_lock_receipt is not None)
+                or (expected_body_targets is not None)
+                or (expected_body_session_id is not None)
                 or (not isinstance(self.backend, MockTianjiBackend))
             )
             if must_check_body_lock:
@@ -314,7 +323,11 @@ class TianjiReplay:
                         "body_lock receipt is required before dispatching arm commands; run body_lock.py first",
                     )
                 try:
-                    verify_body_lock_receipt(body_lock_receipt)
+                    verify_body_lock_receipt(
+                        body_lock_receipt,
+                        expected_targets=expected_body_targets,
+                        expected_session_id=expected_body_session_id,
+                    )
                 except BodyLockError as exc:
                     raise SafetyGateError("gate1", f"body_lock verification failed: {exc}") from exc
             submitted = 0
@@ -388,6 +401,8 @@ def run_from_yaml(
     yaw_rad: float | None = None,
     body_lock_receipt: BodyLockReceipt | dict[str, Any] | str | Path | None = None,
     require_body_lock: bool = True,
+    expected_body_targets: dict[str, float] | None = None,
+    expected_body_session_id: str | None = None,
 ) -> dict[str, Any]:
     run_path = resolve_run_path(run)
     run_cfg = load_yaml(run_path)
@@ -404,6 +419,8 @@ def run_from_yaml(
         episode,
         body_lock_receipt=body_lock_receipt,
         require_body_lock=require_body_lock,
+        expected_body_targets=expected_body_targets,
+        expected_body_session_id=expected_body_session_id,
     )
     result["pink_left0"] = matrix_to_pink_pose(pose9_to_matrix(result["plan"][0, LEFT_TCP]))
     result["config"] = {
