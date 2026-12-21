@@ -179,7 +179,11 @@ def merge_config(run_cfg: dict[str, Any], recipe_cfg: dict[str, Any]) -> dict[st
 
 
 def load_lerobot_episode(dataset_dir: str | Path, episode_index: int = 0) -> np.ndarray:
-    """Load one episode's ``observation.state`` [T, 20|29|41] from a LeRobot v3 dataset."""
+    """Load one episode's ``observation.state`` [T, 20|29|41] from a LeRobot v3 dataset.
+
+    Rejects duplicate frame indices, missing/gapped frame indices, non-monotonic
+    timestamps (when present), and non-finite state values.
+    """
     import pyarrow.parquet as pq
 
     root = Path(dataset_dir)
@@ -187,22 +191,47 @@ def load_lerobot_episode(dataset_dir: str | Path, episode_index: int = 0) -> np.
     parquet_files = sorted(data_dir.rglob("*.parquet"))
     if not parquet_files:
         raise FileNotFoundError(f"no parquet files found under {data_dir}")
-    rows: list[tuple[int, np.ndarray]] = []
+    rows: list[tuple[int, float | None, np.ndarray]] = []
     target_ep = int(episode_index)
     for pq_path in parquet_files:
-        table = pq.read_table(pq_path, columns=["episode_index", "frame_index", "observation.state"])
+        schema_names = set(pq.read_schema(pq_path).names)
+        cols = ["episode_index", "frame_index", "observation.state"]
+        has_ts = "timestamp" in schema_names
+        if has_ts:
+            cols.append("timestamp")
+        table = pq.read_table(pq_path, columns=cols)
         ep_col = table["episode_index"].to_numpy()
         mask = ep_col == target_ep
         if not np.any(mask):
             continue
         frame_col = table["frame_index"].to_numpy()[mask]
         states = np.asarray(table["observation.state"].to_pylist(), dtype=np.float64)[mask]
-        for frame_i, state in zip(frame_col.tolist(), states):
-            rows.append((int(frame_i), state))
+        ts_col = table["timestamp"].to_numpy()[mask] if has_ts else [None] * len(frame_col)
+        for frame_i, ts_val, state in zip(frame_col.tolist(), ts_col, states):
+            rows.append((int(frame_i), None if ts_val is None else float(ts_val), state))
     if not rows:
         raise ValueError(f"episode {target_ep} not found in {root}")
     rows.sort(key=lambda item: item[0])
-    return np.stack([item[1] for item in rows], axis=0)
+    frame_indices = [item[0] for item in rows]
+    if len(set(frame_indices)) != len(frame_indices):
+        raise ValueError(f"episode {target_ep} contains duplicate frame_index values")
+    expected_indices = list(range(frame_indices[0], frame_indices[0] + len(frame_indices)))
+    if frame_indices != expected_indices:
+        raise ValueError(
+            f"episode {target_ep} has missing/non-contiguous frame_index sequence "
+            f"(start={frame_indices[0]}, end={frame_indices[-1]}, count={len(frame_indices)})"
+        )
+    timestamps = [item[1] for item in rows if item[1] is not None]
+    if len(timestamps) == len(rows) and len(timestamps) >= 2:
+        ts_arr = np.asarray(timestamps, dtype=np.float64)
+        if not np.all(np.isfinite(ts_arr)):
+            raise ValueError(f"episode {target_ep} contains non-finite timestamps")
+        if np.any(np.diff(ts_arr) < -1e-9):
+            raise ValueError(f"episode {target_ep} has non-monotonic timestamps")
+    arr = np.stack([item[2] for item in rows], axis=0)
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"episode {target_ep} observation.state contains NaN/Inf")
+    return arr
 
 
 def synthetic_episode(left_home: np.ndarray, right_home: np.ndarray, steps: int = 5, dx: float = 0.004) -> np.ndarray:
@@ -291,6 +320,7 @@ class TianjiReplay:
             submitted = 0
             previous_left_w = home_left_w
             previous_right_w = home_right_w
+            previous_q: np.ndarray | None = None if state.q is None else np.asarray(state.q, dtype=np.float64).copy()
             loop_start_s = float(self.clock())
             for idx, row in enumerate(plan.frames20):
                 if paced and idx > 0 and self.sleep_fn is not None:
@@ -302,11 +332,14 @@ class TianjiReplay:
                 if raw_last_fb is not None and (now - float(raw_last_fb)) > self.gates.config.watchdog_timeout_s:
                     last_feedback = float(raw_last_fb)
                     meas_l_w, meas_r_w = previous_left_w, previous_right_w
+                    live_q = previous_q
                 else:
                     live = self.backend.get_state()
                     last_feedback = float(live.timestamp_s)
+                    now = float(self.clock())
                     meas_l_w = self.gates.sdk_to_world("left", live.left_tcp)
                     meas_r_w = self.gates.sdk_to_world("right", live.right_tcp)
+                    live_q = None if live.q is None else np.asarray(live.q, dtype=np.float64).copy()
                 left_w = pose9_to_matrix(row[LEFT_TCP])
                 right_w = pose9_to_matrix(row[RIGHT_TCP])
                 try:
@@ -321,6 +354,8 @@ class TianjiReplay:
                         require_dispatch=True,
                     )
                     self.gates.check_tracking_error(meas_l_w, meas_r_w, previous_left_w, previous_right_w)
+                    if previous_q is not None and live_q is not None:
+                        self.gates.check_joint_step(previous_q, live_q, period_s, arm="measured_joints")
                 except SafetyGateError:
                     self.gates.hold_safe_pose(previous_left_w, previous_right_w)
                     self.backend.hold()
@@ -332,6 +367,8 @@ class TianjiReplay:
                 dispatch_times_s.append(float(self.clock()))
                 submitted += 1
                 previous_left_w, previous_right_w = left_w, right_w
+                if live_q is not None:
+                    previous_q = live_q
             return {
                 "dry_run": False,
                 "plan": plan.frames20,
@@ -403,8 +440,9 @@ def main(argv: list[str] | None = None) -> int:
         body_lock_receipt=args.body_lock_receipt,
     )
     print(
-        f"dry_run={result['dry_run']} submitted={result['submitted']} "
-        f"frames={len(result['plan'])} speed_scale={result['config']['speed_scale']}"
+        f"backend=MockTianjiBackend(offline_only) dry_run={result['dry_run']} "
+        f"submitted={result['submitted']} frames={len(result['plan'])} "
+        f"speed_scale={result['config']['speed_scale']}"
     )
     if result["dry_run"] and result["submitted"] != 0:
         raise SystemExit("dry-run submitted commands; refusing to continue")

@@ -457,7 +457,7 @@ def test_22_yaml_defaults_force_five_gates():
     assert dry["dry_run"] is True
     assert dry["speed_scale"] == pytest.approx(0.25)
     assert replay_cfg["dry_run"] is True
-    assert replay_cfg["speed_scale"] == pytest.approx(0.25)
+    assert replay_cfg["speed_scale"] == pytest.approx(0.20)
 
 
 def test_23_mock_dry_run_submits_nothing():

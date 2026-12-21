@@ -347,6 +347,7 @@ class GentoReplay:
                 else:
                     live = self.backend.get_state()
                     last_feedback = float(live.timestamp_s)
+                    now = float(self.clock())
                     measured_l_w = self.gates.sdk_to_world("left", live.left_tcp)
                     measured_r_w = self.gates.sdk_to_world("right", live.right_tcp)
                 left_w = pose9_to_matrix(row[LEFT_TCP])

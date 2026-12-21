@@ -568,3 +568,93 @@ def test_review_mustfix2_missing_server_metadata_fails_closed() -> None:
         client_action_contract=n0_client.ACTION_CONTRACT_ABSOLUTE,
         client_latches_tactile=True,
     )
+
+
+def test_redteam_p0_1_n0_contract_rejects_wrong_types_unverified_step_and_reconnect_drift() -> None:
+    """Codex Red-Team P0-1: reject non-bool actions_are_absolute ('false'/0/[]), block unverified step(),
+    and re-verify metadata after WebSocket reconnect if server contract drifts."""
+    # 1. Exact Codex counterexamples: "false", 0, [], 1 must ALL be rejected as non-bool!
+    for bad_val in ("false", "true", 0, 1, [], {}):
+        for contract in (n0_client.ACTION_CONTRACT_ABSOLUTE, n0_client.ACTION_CONTRACT_RELROT):
+            with pytest.raises(ValueError, match="actions_are_absolute must be a strict bool"):
+                n0_client.validate_n0_server_metadata(
+                    {"actions_are_absolute": bad_val, "tactile_baseline_owner": "client", "action_horizon": 50},
+                    client_action_contract=contract,
+                )
+
+    # Non-bool enable_training_time_rtc / invalid client_action_contract rejected
+    with pytest.raises(ValueError, match="enable_training_time_rtc must be a strict bool"):
+        n0_client.validate_n0_server_metadata(
+            {
+                "actions_are_absolute": True,
+                "tactile_baseline_owner": "client",
+                "enable_training_time_rtc": "false",
+            }
+        )
+    with pytest.raises(ValueError, match="client_action_contract"):
+        n0_client.validate_n0_server_metadata(
+            {"actions_are_absolute": True, "tactile_baseline_owner": "client"},
+            client_action_contract="unknown_contract",
+        )
+
+    # 2. Unverified custom PolicyLike (no metadata) MUST be blocked BEFORE infer() is called
+    class UnverifiedPolicy:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def infer(self, obs: dict) -> dict:
+            self.calls += 1
+            return {"actions": np.zeros((50, 20), dtype=np.float32)}
+
+    unverified = UnverifiedPolicy()
+    client_u = n0_client.GentoN0Client(unverified, execute_k=4, blend_steps=0)
+    tac = {k: np.full((8, 8, 3), 5, dtype=np.uint8) for k in n0_client.TACTILE_KEYS}
+    client_u.start(tac)
+    state20 = np.zeros(20, dtype=np.float64)
+    state20[3:9] = [1, 0, 0, 0, 1, 0]
+    state20[13:19] = [1, 0, 0, 0, 1, 0]
+    with pytest.raises(RuntimeError, match="UNVERIFIED SERVER"):
+        client_u.step(state20, tac)
+    assert unverified.calls == 0
+
+    # 3. WebSocket auto-connect on step() with invalid/missing metadata MUST fail BEFORE infer()
+    base_policy = n0_client.MockN0Policy()
+    bad_server = n0_client.MockN0WebsocketPolicyServer(
+        base_policy,
+        metadata={"actions_are_absolute": "false", "tactile_baseline_owner": "client", "action_horizon": 50},
+    ).start()
+    bad_ws = n0_client.WebsocketPolicyClient(bad_server.host, bad_server.port)
+    try:
+        c_bad = n0_client.GentoN0Client(bad_ws, execute_k=4, blend_steps=0)
+        c_bad.start(tac)
+        with pytest.raises(ValueError, match="actions_are_absolute must be a strict bool"):
+            c_bad.step(state20, tac)
+        assert bad_server.infer_count == 0
+    finally:
+        bad_ws.close()
+        bad_server.stop()
+
+    # 4. Reconnect with drifted server contract MUST be caught before consuming actions!
+    good_server = n0_client.MockN0WebsocketPolicyServer(
+        base_policy,
+        metadata={"actions_are_absolute": True, "tactile_baseline_owner": "client", "action_horizon": 50},
+    ).start()
+    ws = n0_client.WebsocketPolicyClient(good_server.host, good_server.port)
+    try:
+        c_ok = n0_client.GentoN0Client(ws, execute_k=1, blend_steps=0, action_contract=n0_client.ACTION_CONTRACT_ABSOLUTE)
+        c_ok.start(tac)
+        _ = c_ok.step(state20, tac)
+        assert good_server.infer_count == 1
+        # Simulate disconnect + server restart with flipped contract (raw RelRot delta)
+        ws.close()
+        good_server.metadata = {
+            "actions_are_absolute": False,
+            "tactile_baseline_owner": "client",
+            "action_horizon": 50,
+        }
+        with pytest.raises(ValueError, match="skip restoration"):
+            c_ok.step(state20, tac)
+        assert good_server.infer_count == 1  # drifted server NEVER inferred!
+    finally:
+        ws.close()
+        good_server.stop()

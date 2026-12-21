@@ -25,9 +25,25 @@ DEFAULT_MIN_TCP_DISTANCE_M = 0.18
 DEFAULT_MAX_TRACKING_ERROR_M = 0.020
 DEFAULT_WATCHDOG_S = 0.20
 DEFAULT_MAX_DISPLACEMENT_M = 0.35
+DEFAULT_MAX_JOINT_STEP_DEG = 5.0
 DEFAULT_MAX_JOINT_VELOCITY_DEG_S = 180.0
 DEFAULT_MAX_TCP_OBS_AGE_S = 0.050
 DEFAULT_MAX_IMAGE_OBS_AGE_S = 0.100
+
+
+def _require_strict_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a strict bool, got {type(value).__name__}: {value!r}")
+    return value
+
+
+def _require_finite_float(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.number)):
+        raise ValueError(f"{name} must be a finite number, got {type(value).__name__}: {value!r}")
+    fval = float(value)
+    if not np.isfinite(fval):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    return fval
 
 
 class SafetyGateError(RuntimeError):
@@ -155,6 +171,7 @@ class SafetyConfig:
     max_tracking_error_m: float = DEFAULT_MAX_TRACKING_ERROR_M
     watchdog_timeout_s: float = DEFAULT_WATCHDOG_S
     max_displacement_m: float = DEFAULT_MAX_DISPLACEMENT_M
+    max_joint_step_deg: float = DEFAULT_MAX_JOINT_STEP_DEG
     max_joint_velocity_deg_s: float = DEFAULT_MAX_JOINT_VELOCITY_DEG_S
     enable_workspace_check: bool = True
     enable_inter_arm_distance_check: bool = True
@@ -164,8 +181,35 @@ class SafetyConfig:
     T_world_right_base: np.ndarray = field(default_factory=lambda: np.eye(4, dtype=np.float64))
 
     def __post_init__(self) -> None:
-        self.workspace_min_m = _as_vec3(self.workspace_min_m, "workspace_min_m")
-        self.workspace_max_m = _as_vec3(self.workspace_max_m, "workspace_max_m")
+        self.dry_run = _require_strict_bool(self.dry_run, "dry_run")
+        self.execute = _require_strict_bool(self.execute, "execute")
+        self.enable_workspace_check = _require_strict_bool(
+            self.enable_workspace_check, "enable_workspace_check"
+        )
+        self.enable_inter_arm_distance_check = _require_strict_bool(
+            self.enable_inter_arm_distance_check, "enable_inter_arm_distance_check"
+        )
+        self.enable_table_check = _require_strict_bool(self.enable_table_check, "enable_table_check")
+        self.startup_interp = _require_strict_bool(self.startup_interp, "startup_interp")
+
+        self.speed_scale = _require_finite_float(self.speed_scale, "speed_scale")
+        self.table_z_m = _require_finite_float(self.table_z_m, "table_z_m")
+        self.table_margin_m = _require_finite_float(self.table_margin_m, "table_margin_m")
+        self.max_step_m = _require_finite_float(self.max_step_m, "max_step_m")
+        self.max_step_deg = _require_finite_float(self.max_step_deg, "max_step_deg")
+        self.min_tcp_distance_m = _require_finite_float(self.min_tcp_distance_m, "min_tcp_distance_m")
+        self.max_tracking_error_m = _require_finite_float(self.max_tracking_error_m, "max_tracking_error_m")
+        self.watchdog_timeout_s = _require_finite_float(self.watchdog_timeout_s, "watchdog_timeout_s")
+        self.max_displacement_m = _require_finite_float(self.max_displacement_m, "max_displacement_m")
+        self.max_joint_step_deg = _require_finite_float(self.max_joint_step_deg, "max_joint_step_deg")
+        self.max_joint_velocity_deg_s = _require_finite_float(
+            self.max_joint_velocity_deg_s, "max_joint_velocity_deg_s"
+        )
+
+        self.workspace_min_m = require_finite(_as_vec3(self.workspace_min_m, "workspace_min_m"), "workspace_min_m")
+        self.workspace_max_m = require_finite(_as_vec3(self.workspace_max_m, "workspace_max_m"), "workspace_max_m")
+        if np.any(self.workspace_min_m >= self.workspace_max_m):
+            raise ValueError("workspace_min_m must be strictly less than workspace_max_m on every axis")
         self.T_world_left_base = _as_matrix4(self.T_world_left_base, "T_world_left_base")
         self.T_world_right_base = _as_matrix4(self.T_world_right_base, "T_world_right_base")
         if not self.enable_workspace_check:
@@ -178,6 +222,17 @@ class SafetyConfig:
             raise ValueError(f"min_tcp_distance_m must be >= {DEFAULT_MIN_TCP_DISTANCE_M}")
         if self.table_margin_m < 0.0:
             raise ValueError("table_margin_m must be >= 0")
+        for positive_name in (
+            "max_step_m",
+            "max_step_deg",
+            "max_tracking_error_m",
+            "watchdog_timeout_s",
+            "max_displacement_m",
+            "max_joint_step_deg",
+            "max_joint_velocity_deg_s",
+        ):
+            if getattr(self, positive_name) <= 0.0:
+                raise ValueError(f"{positive_name} must be > 0")
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> "SafetyConfig":
@@ -288,14 +343,52 @@ class SafetyGates:
             )
 
     def check_watchdog(self, last_feedback_s: float, now_s: float) -> None:
-        """Gate 5: stale feedback."""
+        """Gate 5: stale feedback OR negative age (future timestamp / clock-domain mixup)."""
+        if isinstance(last_feedback_s, bool) or isinstance(now_s, bool):
+            raise SafetyGateError("gate5", "watchdog timestamps must be numeric, not bool")
         age = float(now_s) - float(last_feedback_s)
         if not np.isfinite(age):
             raise SafetyGateError("gate5", "watchdog timestamps are not finite")
+        if age < -1e-6:
+            raise SafetyGateError(
+                "gate5",
+                f"future feedback timestamp rejected (age {age * 1000:.1f} ms < 0); check clock domain",
+            )
         if age > self.config.watchdog_timeout_s:
             raise SafetyGateError(
                 "gate5",
                 f"feedback age {age * 1000:.1f} ms > {self.config.watchdog_timeout_s * 1000:.1f} ms",
+            )
+
+    def check_joint_step(
+        self,
+        q_prev_rad: np.ndarray,
+        q_next_rad: np.ndarray,
+        dt_s: float,
+        *,
+        arm: str = "arm",
+    ) -> None:
+        """Enforce post-IK joint step (<=5 deg native limit) and joint velocity limits."""
+        prev = require_finite(np.asarray(q_prev_rad, dtype=np.float64).reshape(-1), f"{arm}_q_prev")
+        nxt = require_finite(np.asarray(q_next_rad, dtype=np.float64).reshape(-1), f"{arm}_q_next")
+        if prev.shape != nxt.shape or prev.size == 0:
+            raise SafetyGateError("gate2", f"{arm} joint vector shape mismatch: {prev.shape} vs {nxt.shape}")
+        if isinstance(dt_s, bool) or not np.isfinite(float(dt_s)) or float(dt_s) <= 0.0:
+            raise SafetyGateError("gate2", f"{arm} dt_s must be positive finite, got {dt_s!r}")
+        step_deg = np.degrees(np.abs(nxt - prev))
+        max_step = float(step_deg.max())
+        if max_step > self.config.max_joint_step_deg + 1e-9:
+            joint_idx = int(step_deg.argmax())
+            raise SafetyGateError(
+                "gate2",
+                f"{arm} joint[{joint_idx}] step {max_step:.2f} deg > {self.config.max_joint_step_deg:.2f} deg",
+            )
+        max_vel = max_step / float(dt_s)
+        if max_vel > self.config.max_joint_velocity_deg_s + 1e-6:
+            joint_idx = int(step_deg.argmax())
+            raise SafetyGateError(
+                "gate2",
+                f"{arm} joint[{joint_idx}] velocity {max_vel:.1f} deg/s > {self.config.max_joint_velocity_deg_s:.1f} deg/s",
             )
 
     def check_displacement_from_home(

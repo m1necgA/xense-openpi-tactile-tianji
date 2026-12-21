@@ -129,7 +129,12 @@ def test_e2e_adapter_websocket_relrot_replay(tmp_path: Path) -> None:
     policy = MockN0RelRotPolicy(actions, execute_k=EXECUTE_K)
     server = MockN0WebsocketPolicyServer(
         policy,
-        metadata={"action_horizon": ACTION_HORIZON, "action_contract": ACTION_CONTRACT_RELROT},
+        metadata={
+            "action_horizon": ACTION_HORIZON,
+            "action_contract": ACTION_CONTRACT_RELROT,
+            "actions_are_absolute": False,
+            "tactile_baseline_owner": "client",
+        },
     ).start()
     client_ws = WebsocketPolicyClient(server.host, server.port)
     left_grip = MockTaccapFollower("left")
@@ -143,6 +148,7 @@ def test_e2e_adapter_websocket_relrot_replay(tmp_path: Path) -> None:
             blend_steps=BLEND_STEPS,
             action_contract=ACTION_CONTRACT_RELROT,
         )
+        n0.verify_server(metadata)
         baseline = _tactile_dict(3)
         n0.start(baseline)
         restored_rows = []

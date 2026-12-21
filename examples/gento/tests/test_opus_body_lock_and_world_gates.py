@@ -198,3 +198,113 @@ def test_review_shouldfix1_circular_hand_yaw_wrap_179_neg179() -> None:
     )
     assert abs(spread_deg - 2.0) < 1e-6
     assert abs(abs(np.degrees(yaw_rad)) - 180.0) < 1e-6
+
+
+def test_redteam_p0_2_body_lock_receipt_rejects_string_bool_missing_fields_stale_and_unapproved_pose() -> None:
+    """Codex Red-Team P0-2: verify_body_lock_receipt must reject 'false', missing publishers/session/ts, stale, wrong pose."""
+    import time
+
+    target = {"lift": 0.15, "waist_pitch": 0.0, "waist_yaw": 0.0, "head_yaw": 0.0, "head_pitch": 0.0}
+    now = time.time()
+    valid = {
+        "targets": target,
+        "measured": target,
+        "active_arm_publishers": [],
+        "ros_control_released": True,
+        "timestamp_s": now,
+        "session_id": "sess-001",
+        "controller_owner": "libpytianji",
+    }
+    body_lock.verify_body_lock_receipt(valid, now_s=now, expected_targets=target, expected_session_id="sess-001")
+
+    # 1. Exact Codex counterexample: string "false" and missing active_arm_publishers
+    with pytest.raises(body_lock.BodyLockError, match="strict bool"):
+        body_lock.verify_body_lock_receipt({"ros_control_released": "false", "targets": target, "measured": target})
+
+    # 2. Missing active_arm_publishers key (must NOT silently default to ())
+    missing_pubs = {k: v for k, v in valid.items() if k != "active_arm_publishers"}
+    with pytest.raises(body_lock.BodyLockError, match="active_arm_publishers"):
+        body_lock.verify_body_lock_receipt(missing_pubs, now_s=now)
+
+    # 3. Missing timestamp_s or stale receipt or future timestamp
+    missing_ts = {k: v for k, v in valid.items() if k != "timestamp_s"}
+    with pytest.raises(body_lock.BodyLockError, match="timestamp_s"):
+        body_lock.verify_body_lock_receipt(missing_ts, now_s=now)
+    stale = {**valid, "timestamp_s": now - 7200.0}
+    with pytest.raises(body_lock.BodyLockError, match="stale"):
+        body_lock.verify_body_lock_receipt(stale, now_s=now, max_age_s=600.0)
+    future = {**valid, "timestamp_s": now + 60.0}
+    with pytest.raises(body_lock.BodyLockError, match="future"):
+        body_lock.verify_body_lock_receipt(future, now_s=now)
+
+    # 4. Missing or mismatched session_id
+    missing_sid = {k: v for k, v in valid.items() if k != "session_id"}
+    with pytest.raises(body_lock.BodyLockError, match="session_id"):
+        body_lock.verify_body_lock_receipt(missing_sid, now_s=now)
+    with pytest.raises(body_lock.BodyLockError, match="session_id"):
+        body_lock.verify_body_lock_receipt(valid, now_s=now, expected_session_id="sess-other")
+
+    # 5. Targets == measured, but NOT matching approved expected_targets
+    other_pose = {**target, "lift": 0.40}
+    with pytest.raises(body_lock.BodyLockError, match="approved pose"):
+        body_lock.verify_body_lock_receipt(valid, now_s=now, expected_targets=other_pose)
+
+
+def test_redteam_p0_3_p0_4_p0_5_strict_config_bools_future_watchdog_joint_gate_and_lerobot_checks(tmp_path: Path) -> None:
+    """Codex Red-Team P0-3 (string bool execute='false'), P0-4 (future watchdog), P0-5 (joint gate), LeRobot integrity."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    # P0-3: Exact Codex counterexample SafetyConfig.from_mapping({"dry_run": False, "execute": "false"})
+    for bad_cfg in (
+        {"dry_run": False, "execute": "false"},
+        {"dry_run": "true", "execute": False},
+        {"dry_run": 0, "execute": 1},
+        {"max_step_m": float("nan")},
+        {"max_joint_velocity_deg_s": -10.0},
+    ):
+        with pytest.raises((ValueError, safety_gates.SafetyGateError)):
+            safety_gates.SafetyConfig.from_mapping(bad_cfg)
+
+    # P0-4: Exact Codex counterexample check_watchdog(999, 1) -> MUST reject negative age!
+    gates = safety_gates.SafetyGates(safety_gates.SafetyConfig(dry_run=False, execute=True))
+    with pytest.raises(safety_gates.SafetyGateError, match="future feedback timestamp"):
+        gates.check_watchdog(999.0, 1.0)
+
+    # P0-5: Joint step (>5 deg) and joint velocity (>180 deg/s) gates enforced
+    q0 = np.zeros(7, dtype=np.float64)
+    q_ok = np.zeros(7, dtype=np.float64)
+    q_ok[6] = np.deg2rad(4.5)
+    gates.check_joint_step(q0, q_ok, dt_s=1.0 / 30.0, arm="right")
+
+    q_jump = np.zeros(7, dtype=np.float64)
+    q_jump[6] = np.deg2rad(5.24)  # ep1 0.25x real peak
+    with pytest.raises(safety_gates.SafetyGateError, match="step 5.24 deg > 5.00 deg"):
+        gates.check_joint_step(q0, q_jump, dt_s=1.0 / 30.0, arm="right")
+
+    # Within 5 deg step (4.0 deg) but at 100 Hz -> 400 deg/s > 180 deg/s
+    q_fast = np.zeros(7, dtype=np.float64)
+    q_fast[6] = np.deg2rad(4.0)
+    with pytest.raises(safety_gates.SafetyGateError, match="velocity 400.0 deg/s > 180.0 deg/s"):
+        gates.check_joint_step(q0, q_fast, dt_s=0.01, arm="right")
+
+    # LeRobot loader rejects duplicate frame_index and missing frames
+    backend = replay.MockTianjiBackend()
+    ep = replay.synthetic_episode(backend.left_tcp, backend.right_tcp, steps=3, dx=0.002)
+    dup_dir = tmp_path / "dup_ep"
+    (dup_dir / "data" / "chunk-000").mkdir(parents=True)
+    pq.write_table(
+        pa.table({"episode_index": [0, 0, 0], "frame_index": [0, 1, 1], "observation.state": [r.tolist() for r in ep]}),
+        dup_dir / "data" / "chunk-000" / "file-000.parquet",
+    )
+    with pytest.raises(ValueError, match="duplicate frame_index"):
+        replay.load_lerobot_episode(dup_dir, 0)
+
+    gap_dir = tmp_path / "gap_ep"
+    (gap_dir / "data" / "chunk-000").mkdir(parents=True)
+    pq.write_table(
+        pa.table({"episode_index": [0, 0, 0], "frame_index": [0, 1, 3], "observation.state": [r.tolist() for r in ep]}),
+        gap_dir / "data" / "chunk-000" / "file-000.parquet",
+    )
+    with pytest.raises(ValueError, match="missing/non-contiguous"):
+        replay.load_lerobot_episode(gap_dir, 0)

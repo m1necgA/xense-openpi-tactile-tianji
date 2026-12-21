@@ -1,14 +1,18 @@
-# Open-loop replay of one UMI episode onto Tianji Gento start TCPs.
-# Starts as a dry run. First hardware attempt, if ever authorised, stays at
-# speed_scale 0.25 and still requires dry_run to be turned off explicitly.
+# Open-loop replay of one UMI episode onto Tianji Gento start TCPs (OFFLINE ONLY).
+# Starts as a dry run; real hardware stays NO-GO until field calibration and native
+# simulation gates pass. Offline PinkIK verification showed ep1 right wrist still
+# reached 5.24 deg > 5.0 deg at speed_scale=0.25, so speed_scale below is an
+# offline candidate parameter only (not hardware-approved).
 #   python examples/gento/replay.py --run examples/gento/runs/replay.yaml
 
 robot_recipe: tianji-marvin.template
 dry_run: true
 execute: false
-speed_scale: 0.25
+speed_scale: 0.20
 max_step_m: 0.05
 max_step_deg: 15.0
+max_joint_step_deg: 5.0
+max_joint_velocity_deg_s: 180.0
 max_displacement_m: 0.35
 min_tcp_distance_m: 0.18
 watchdog_timeout_s: 0.20

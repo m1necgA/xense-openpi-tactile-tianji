@@ -216,6 +216,12 @@ def check_state_distribution_gate(
     }
 
 
+def _require_strict_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a strict bool, got {type(value).__name__}: {value!r}")
+    return value
+
+
 def validate_n0_server_metadata(
     metadata: Mapping[str, Any],
     *,
@@ -227,53 +233,74 @@ def validate_n0_server_metadata(
 ) -> None:
     """Enforce A800 N0-VTLA & Opus Section 1.5/3/7.A.10 serving contracts before inference.
 
-    Fail-closed by default: rejects empty/incomplete server metadata missing
-    ``actions_are_absolute`` or ``tactile_baseline_owner`` unless the caller
-    explicitly opts out with ``require_explicit_contract=False``.
+    Fail-closed by default: rejects empty/incomplete server metadata or non-bool
+    contract fields (e.g. ``"false"``, ``0``, ``[]``) rather than guessing.
     """
-    if rtc_enabled:
+    if not isinstance(metadata, Mapping):
+        raise ValueError(f"server metadata must be a mapping, got {type(metadata).__name__}")
+    if client_action_contract not in (ACTION_CONTRACT_ABSOLUTE, ACTION_CONTRACT_RELROT):
+        raise ValueError(
+            f"client_action_contract must be {ACTION_CONTRACT_ABSOLUTE!r} or "
+            f"{ACTION_CONTRACT_RELROT!r}, got {client_action_contract!r}"
+        )
+    if _require_strict_bool(rtc_enabled, "rtc_enabled"):
         raise RuntimeError(
             "RTC client is forbidden on PyTorch / N0-VTLA: PyTorch sample_actions rejects execution_horizon (H3)"
         )
-    if record_enabled:
+    if _require_strict_bool(record_enabled, "record_enabled"):
         raise RuntimeError(
             "--record (PolicyRecorder) is incompatible with extra kwargs and disabled for N0 safety (H3)"
         )
-    if bool(metadata.get("enable_training_time_rtc", False)):
-        raise RuntimeError("server advertises training-time RTC enabled, incompatible with N0 client")
+    _require_strict_bool(client_latches_tactile, "client_latches_tactile")
+    _require_strict_bool(require_explicit_contract, "require_explicit_contract")
+
+    if "enable_training_time_rtc" in metadata and metadata["enable_training_time_rtc"] is not None:
+        if _require_strict_bool(metadata["enable_training_time_rtc"], "enable_training_time_rtc"):
+            raise RuntimeError("server advertises training-time RTC enabled, incompatible with N0 client")
+
     horizon = metadata.get("action_horizon")
-    if horizon is not None and int(horizon) != ACTION_HORIZON:
-        raise ValueError(f"expected action_horizon={ACTION_HORIZON}, server reported {horizon}")
+    if horizon is not None:
+        if isinstance(horizon, bool) or not isinstance(horizon, (int, np.integer)):
+            raise ValueError(f"action_horizon must be an integer, got {type(horizon).__name__}: {horizon!r}")
+        if int(horizon) != ACTION_HORIZON:
+            raise ValueError(f"expected action_horizon={ACTION_HORIZON}, server reported {horizon}")
+
     actions_are_absolute = metadata.get("actions_are_absolute")
-    if actions_are_absolute is None and require_explicit_contract:
-        raise ValueError(
-            "MISSING CONTRACT: server metadata omitted 'actions_are_absolute'. "
-            "Refusing to guess whether actions are absolute or RelRot delta."
-        )
-    if actions_are_absolute is True and client_action_contract == ACTION_CONTRACT_RELROT:
-        raise ValueError(
-            "DOUBLE COMPOSITION BLOCKED: server metadata declares actions_are_absolute=True "
-            "(A800 serve_policy.py already runs RelRotAbsoluteActions), so client must use "
-            "action_contract='absolute'."
-        )
-    if actions_are_absolute is False and client_action_contract == ACTION_CONTRACT_ABSOLUTE:
-        raise ValueError(
-            "server metadata declares actions_are_absolute=False (raw RelRot delta), "
-            "but client action_contract='absolute' would skip restoration."
-        )
+    if actions_are_absolute is None:
+        if require_explicit_contract:
+            raise ValueError(
+                "MISSING CONTRACT: server metadata omitted 'actions_are_absolute'. "
+                "Refusing to guess whether actions are absolute or RelRot delta."
+            )
+    else:
+        actions_are_absolute = _require_strict_bool(actions_are_absolute, "actions_are_absolute")
+        if actions_are_absolute is True and client_action_contract == ACTION_CONTRACT_RELROT:
+            raise ValueError(
+                "DOUBLE COMPOSITION BLOCKED: server metadata declares actions_are_absolute=True "
+                "(A800 serve_policy.py already runs RelRotAbsoluteActions), so client must use "
+                "action_contract='absolute'."
+            )
+        if actions_are_absolute is False and client_action_contract == ACTION_CONTRACT_ABSOLUTE:
+            raise ValueError(
+                "server metadata declares actions_are_absolute=False (raw RelRot delta), "
+                "but client action_contract='absolute' would skip restoration."
+            )
+
     owner = metadata.get("tactile_baseline_owner")
-    if owner is None and require_explicit_contract:
-        raise ValueError(
-            "MISSING CONTRACT: server metadata omitted 'tactile_baseline_owner' "
-            "('client' or 'server'). Refusing to risk double tactile baseline latching."
-        )
-    if owner is not None and owner not in ("client", "server"):
-        raise ValueError(f"invalid tactile_baseline_owner={owner!r}; expected 'client' or 'server'")
-    if owner == "server" and client_latches_tactile:
-        raise ValueError(
-            "DOUBLE TACTILE LATCH BLOCKED: server owns tactile baseline (e.g. serve_zmq.py), "
-            "so client must send single frames rather than latching a second baseline."
-        )
+    if owner is None:
+        if require_explicit_contract:
+            raise ValueError(
+                "MISSING CONTRACT: server metadata omitted 'tactile_baseline_owner' "
+                "('client' or 'server'). Refusing to risk double tactile baseline latching."
+            )
+    else:
+        if not isinstance(owner, str) or owner not in ("client", "server"):
+            raise ValueError(f"invalid tactile_baseline_owner={owner!r}; expected 'client' or 'server'")
+        if owner == "server" and client_latches_tactile:
+            raise ValueError(
+                "DOUBLE TACTILE LATCH BLOCKED: server owns tactile baseline (e.g. serve_zmq.py), "
+                "so client must send single frames rather than latching a second baseline."
+            )
 
 
 def _blend_action(previous: np.ndarray, nxt: np.ndarray, alpha: float) -> np.ndarray:
@@ -361,6 +388,12 @@ class MockN0Policy:
         self.recorded_actions = None if recorded_actions is None else np.asarray(recorded_actions, dtype=np.float64)
         self.calls = 0
         self.last_observation: dict[str, Any] | None = None
+        self.metadata: dict[str, Any] = {
+            "server": "mock-n0-absolute",
+            "action_horizon": ACTION_HORIZON,
+            "actions_are_absolute": True,
+            "tactile_baseline_owner": "client",
+        }
 
     def infer(self, observation: Mapping[str, Any]) -> dict[str, Any]:
         self.calls += 1
@@ -390,6 +423,8 @@ class GentoN0Client:
     action_contract: str = ACTION_CONTRACT_ABSOLUTE
     latch: TactileBaselineLatch = field(default_factory=TactileBaselineLatch)
     executor: ActionChunkExecutor = field(init=False)
+    _verified_metadata: dict[str, Any] | None = field(default=None, init=False, repr=False)
+    _verified_generation: int | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.action_contract not in (ACTION_CONTRACT_ABSOLUTE, ACTION_CONTRACT_RELROT):
@@ -422,6 +457,30 @@ class GentoN0Client:
             record_enabled=record_enabled,
             client_latches_tactile=client_latches_tactile,
         )
+        self._verified_metadata = dict(metadata)
+        self._verified_generation = int(getattr(self.policy, "_connect_generation", 0))
+
+    def _ensure_server_verified(self) -> None:
+        """Fail-closed: verify metadata before first inference and after every reconnect."""
+        if isinstance(self.policy, WebsocketPolicyClient):
+            if self.policy._conn is None:
+                self.policy.connect()
+            gen = int(self.policy._connect_generation)
+            if self._verified_metadata is None or self._verified_generation != gen:
+                if self.policy.metadata is None:
+                    raise RuntimeError("UNVERIFIED SERVER: WebSocket client has no server metadata")
+                self.verify_server(self.policy.metadata)
+            return
+
+        gen = int(getattr(self.policy, "_connect_generation", 0))
+        if self._verified_metadata is None or self._verified_generation != gen:
+            policy_meta = getattr(self.policy, "metadata", None)
+            if isinstance(policy_meta, Mapping):
+                self.verify_server(policy_meta)
+            else:
+                raise RuntimeError(
+                    "UNVERIFIED SERVER: call verify_server(metadata) before step() / infer()"
+                )
 
     def build_observation(
         self,
@@ -451,7 +510,12 @@ class GentoN0Client:
     ) -> np.ndarray:
         observation = self.build_observation(state, tactile_frames, prompt, rgb_frames=rgb_frames)
         if self.executor.needs_chunk:
+            self._ensure_server_verified()
             result = self.policy.infer(observation)
+            # Guard against an internal reconnect during infer() changing the server contract
+            if isinstance(self.policy, WebsocketPolicyClient):
+                if self._verified_generation != int(self.policy._connect_generation):
+                    self.verify_server(self.policy.metadata or {})
             chunk = np.asarray(result["actions"])
             if self.action_contract == ACTION_CONTRACT_RELROT:
                 chunk = restore_relrot_chunk(state, chunk)
@@ -611,6 +675,12 @@ class MockN0RelRotPolicy:
         self.calls = 0
         self.last_observation: dict[str, Any] | None = None
         self.last_relative_chunk: np.ndarray | None = None
+        self.metadata: dict[str, Any] = {
+            "server": "mock-n0-relrot",
+            "action_horizon": ACTION_HORIZON,
+            "actions_are_absolute": False,
+            "tactile_baseline_owner": "client",
+        }
 
     def infer(self, observation: Mapping[str, Any]) -> dict[str, Any]:
         self.calls += 1
@@ -721,6 +791,7 @@ class WebsocketPolicyClient:
         self.timeout_s = float(timeout_s)
         self._conn: socket.socket | None = None
         self.metadata: dict[str, Any] | None = None
+        self._connect_generation: int = 0
 
     def connect(self) -> dict[str, Any]:
         deadline = time.monotonic() + self.timeout_s
@@ -760,6 +831,7 @@ class WebsocketPolicyClient:
         metadata = unpackb(_ws_recv(conn, self._rx_buf))
         self._conn = conn
         self.metadata = dict(metadata)
+        self._connect_generation += 1
         return self.metadata
 
     def infer(self, observation: Mapping[str, Any]) -> dict[str, Any]:
@@ -784,6 +856,7 @@ class WebsocketPolicyClient:
             except OSError:
                 pass
             self._conn = None
+            self.metadata = None
 
 
 class HybridFaultBus:
