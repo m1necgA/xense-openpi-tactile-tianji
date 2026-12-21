@@ -2,7 +2,7 @@
 
 **Pico 测到追踪器，训练数据记录指尖 TCP。** 两者之间隔着一个固定的安装偏移。先按追踪器的朝向旋转这个偏移，再加上追踪器的位置，就得到指尖的位置。朝向则单独合成，再取旋转矩阵的前两列，写成 `tcp.r1` 到 `tcp.r6`。
 
-本文对照你给的七张截图，说明本地 PC 录制器 `xense-taccap-lerobot`（提交 `644fa4da`）的默认路径。截图称被跟踪设备为 *hand*；本项目读取装在主夹爪上的 **Pico motion tracker**。腕相机提供观测图像，这条代码路径没有用腕相机 SLAM 计算 TCP。
+本文对照你给的七张截图，说明本地 PC 录制器 `xense-taccap-lerobot` 的默认路径。原文对照提交是 `644fa4da`；本机官方采集仓现行 HEAD 是 `28b10704`。外参数值若已变更，以当前 `ee_transform.py` 为准。本次抽查的左右平移近似值仍一致。截图称被跟踪设备为 *hand*；本项目读取装在主夹爪上的 **Pico motion tracker**。腕相机提供观测图像，这条代码路径没有用腕相机 SLAM 计算 TCP。
 
 ## 先读懂一个符号：谁在谁的坐标系里？
 
@@ -250,9 +250,18 @@ $$
 
 截图 1 的 current 与 target 必须先用**同一个固定参考系**表达。只要满足这个条件，计算上述局部增量不必先求基座外参。
 
-- **训练绝对位姿策略：** 直接用同一行的 action，不再向后移一帧，不重复乘安装外参。
-- **训练增量策略：** 只在同一集内配相邻位姿。局部旋转增量是当前旋转矩阵的转置乘下一旋转矩阵，不能用六个 r 逐项相减。
+- **录制行本身：** 同一行的 state / action 都是固定参考系里的绝对 TCP。训练前还要选定下面三套动作合同之一，不能混用。
 - **读向量：** `tcp.x/y/z` 单位为米；`gripper.pos` 是独立开度（0 闭合、1 张开）。双手字段有 `left_` 和 `right_` 前缀，启用头显后还可能有 `head.*`。按 `meta/info.json` 的字段名和顺序读取，不要假定开度总是整个 action 的最后一维。
+
+三套相对 / 增量合同的数值不能互换：
+
+| 合同 | 平移 | 旋转 | 夹爪 | 出处 |
+|---|---|---|---|---|
+| 官方 main 默认训练 | TCP 的 `xyz` 与 rot6d 六个数都做 `action - state` | 不是 SE(3)；六个 r 逐元素相减 | 绝对 | `LeRobotXtacUmiDataConfig`，mask `(9, -1, 9, -1)` |
+| 官方 rebase / replay 内部 | 世界系 `p_umi(t) - p_anchor`，再乘 `Rz` | 世界系左乘 `R_umi @ R_anchor.T` | 原样 | `rebase_umi_dataset.py` |
+| 官方 relpose frame-relative | 体坐标系 `R_ref.T @ (p_target - p_ref)` | `R_ref.T @ R_target`，即上文 `inv(T_k) @ T_{k+1}` | 绝对 | `xtac_umi_frame_relative_policy.py` |
+
+上面的局部增量公式只等于第三行。它不等于 main 的 rot6d 逐元素 delta，也不等于 rebase 的世界系增量。`XtacUmiRelativeActions` 已废弃，当前官方 main 没有这个类。
 
 [录制器时间配对](https://github.com/XenseRobotics-AI/xense-taccap-lerobot/blob/644fa4daf25c6794dd0dcc0ffbeb85d745b71ddd/src/lerobot/scripts/lerobot_record.py) · [夹爪动作字段](https://github.com/XenseRobotics-AI/xense-taccap-lerobot/blob/644fa4daf25c6794dd0dcc0ffbeb85d745b71ddd/src/lerobot/robots/taccap_gripper/taccap_gripper.py) · [每帧记录内容](https://xenserobotics-ai.github.io/XTac-UMI-G1-Docs/pc/recording/#53)。对历史 TacVerse 或 OXT 转换数据，应另核实采集版本、坐标约定及时间配对。
 
@@ -281,7 +290,7 @@ $$
 {}^{W}\mathbf R_C = {}^{W}\mathbf R_T\,{}^{T}\mathbf R_C.
 $$
 
-$\mathbf t$ 从追踪器原点指向两指闭合时指尖最远端顶面的中心。朝向由安装四元数右乘合成，$q_C = q_T\otimes{}^{T}q_C$，不加入位置。工具 +Z 指向指尖，与追踪器 +Z 不是同一方向；这段固定旋转负责把两者对齐。
+$\mathbf t$ 从追踪器原点指向两指闭合时指尖最远端顶面的中心。朝向由安装四元数右乘合成，$q_C = q_T\otimes{}^{T}q_C$，不加入位置。手持 UMI 记录的 TCP，平放时 X 前、Y 左、Z 上；指尖沿工具 **+X**。安装外参负责把追踪器轴转到该 EE 轴。机械臂法兰 / Flexiv TCP 才是 +Z 沿工具轴。
 
 **5. 写成数据字段。** `tcp.x/y/z` 是 $\mathbf p_C$，单位米。`tcp.r1` 到 `tcp.r3` 是工具 +X 在当前参考系中的方向，`tcp.r4` 到 `tcp.r6` 是工具 +Y。工具 +Z 由这两列叉乘得到，不另存。`gripper.pos` 来自编码器，不走这条位姿链。
 

@@ -1,0 +1,479 @@
+"""Tianji / Gento frame math aligned with official Xense contracts.
+
+Truth sources:
+- official ``gripper_frame.py``: rot6d first two COLUMNS + Gram-Schmidt
+- official ``rebase_umi_dataset.py`` / ``replay_agent.py``: pure yaw, per-hand frame-0 anchors, 1:1 metres
+- official relpose ``policy_adapter.py``: mirrored-v1 ``C``, both hands share the same rotation
+- official ``libpytianji`` 0.1.4: PinkPose metres / row-major 4x4; PinkToolKine millimetres + degrees
+
+This module does not invert a full 6-DoF headset pose, does not scale by
+``461 mm / start_hand_distance``, and does not mix PinkPose metres with PinkToolKine millimetres.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+import numpy as np
+
+LEFT_TCP = slice(0, 9)
+LEFT_GRIPPER = slice(9, 10)
+RIGHT_TCP = slice(10, 19)
+RIGHT_GRIPPER = slice(19, 20)
+HEAD_POSE = slice(20, 29)
+HAND_DIM = 20
+HEAD_DIM = 9
+VELOCITY_DIM = 12
+G1_STATE_DIM = HAND_DIM + HEAD_DIM
+SOURCE_DIMS = (HAND_DIM, HAND_DIM + HEAD_DIM, HAND_DIM + HEAD_DIM + VELOCITY_DIM)
+GENTO_JOINT_DIM = 21
+
+UMI_FINGERTIP_AXIS = 0
+ROBOT_FLANGE_TOOL_AXIS = 2
+
+# Official relpose policy_adapter.py. Both hands share this rotation.
+# Left-hand flip is already in the recording. Do not apply diag(1, -1, -1).
+UMI_AXES_IN_ROBOT = np.array(
+    [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+    dtype=np.float64,
+)
+MIRRORED_V1_C = UMI_AXES_IN_ROBOT
+
+FORBIDDEN_LEFT_DIAG = np.diag([1.0, -1.0, -1.0])
+FORBIDDEN_MIRROR_XZ = np.diag([1.0, -1.0, 1.0])
+
+MAIN_CARTESIAN_DELTA_MASK = np.array([True] * 9 + [False] + [True] * 9 + [False])
+
+RelativeContract = Literal["main_cartesian_delta", "relpose_body_se3", "rebase_world_relrot"]
+RELATIVE_CONTRACTS: tuple[RelativeContract, ...] = (
+    "main_cartesian_delta",
+    "relpose_body_se3",
+    "rebase_world_relrot",
+)
+
+
+def pose9_to_matrix(pose: np.ndarray) -> np.ndarray:
+    """``[x, y, z, r1..r6]`` -> 4x4. First two COLUMNS, Gram-Schmidt, ``b3 = b1 × b2``."""
+    pose = np.asarray(pose)
+    if pose.ndim == 0 or pose.shape[-1] != 9:
+        raise ValueError(f"Expected pose last dimension 9, got {pose.shape}")
+
+    first = pose[..., 3:6]
+    second = pose[..., 6:9]
+    first_norm = np.linalg.norm(first, axis=-1, keepdims=True)
+    if np.any(first_norm < 1e-8):
+        raise ValueError("Invalid 6D rotation: first column has zero norm")
+    first = first / first_norm
+
+    second = second - np.sum(first * second, axis=-1, keepdims=True) * first
+    second_norm = np.linalg.norm(second, axis=-1, keepdims=True)
+    if np.any(second_norm < 1e-8):
+        raise ValueError("Invalid 6D rotation: columns are linearly dependent")
+    second = second / second_norm
+    third = np.cross(first, second)
+
+    matrix = np.zeros((*pose.shape[:-1], 4, 4), dtype=np.result_type(pose.dtype, np.float64))
+    matrix[..., :3, :3] = np.stack((first, second, third), axis=-1)
+    matrix[..., :3, 3] = pose[..., :3]
+    matrix[..., 3, 3] = 1.0
+    return matrix
+
+
+def matrix_to_pose9(matrix: np.ndarray) -> np.ndarray:
+    """4x4 -> ``[x, y, z, r1..r6]`` using the first two rotation COLUMNS."""
+    matrix = np.asarray(matrix)
+    return np.concatenate((matrix[..., :3, 3], matrix[..., :3, 0], matrix[..., :3, 1]), axis=-1)
+
+
+def rot6d_to_matrix(rot6d: np.ndarray) -> np.ndarray:
+    rot6d = np.asarray(rot6d)
+    if rot6d.ndim == 0 or rot6d.shape[-1] != 6:
+        raise ValueError(f"Expected rot6d last dimension 6, got {rot6d.shape}")
+    dummy = np.zeros((*rot6d.shape[:-1], 9), dtype=rot6d.dtype)
+    dummy[..., 3:] = rot6d
+    return pose9_to_matrix(dummy)[..., :3, :3]
+
+
+def matrix_to_rot6d(rotation: np.ndarray) -> np.ndarray:
+    rotation = np.asarray(rotation)
+    return np.concatenate((rotation[..., :, 0], rotation[..., :, 1]), axis=-1)
+
+
+def rot_z(angle: float) -> np.ndarray:
+    cosine, sine = np.cos(angle), np.sin(angle)
+    return np.array([[cosine, -sine, 0.0], [sine, cosine, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
+def heading(rotation: np.ndarray) -> float:
+    """Yaw of the frame's +X axis about world Z: ``atan2(R[1, 0], R[0, 0])``."""
+    rotation = np.asarray(rotation, dtype=np.float64)
+    return float(np.arctan2(rotation[..., 1, 0], rotation[..., 0, 0]))
+
+
+def yaw_from_head_pose9(head_pose9: np.ndarray) -> float:
+    """Episode-0 headset +X heading. Pitch and roll never enter ``Rz``."""
+    return heading(pose9_to_matrix(np.asarray(head_pose9, dtype=np.float64))[:3, :3])
+
+
+def as_homogeneous(pose: np.ndarray) -> np.ndarray:
+    pose = np.asarray(pose, dtype=np.float64)
+    if pose.shape[-2:] == (4, 4):
+        return pose
+    if pose.shape[-1] == 9:
+        return pose9_to_matrix(pose)
+    raise ValueError(f"Expected 4x4 or last-dim 9 pose, got {pose.shape}")
+
+
+def fingertip_direction_umi(pose: np.ndarray) -> np.ndarray:
+    """Handheld UMI fingertip axis is TCP +X (column 0), not +Z."""
+    rotation = as_homogeneous(pose)[..., :3, :3]
+    return rotation[..., :, UMI_FINGERTIP_AXIS]
+
+
+def robot_to_umi_rotation(rotation_robot: np.ndarray) -> np.ndarray:
+    """``R_send = R_robot @ C``. Same ``C`` for left and right."""
+    return np.asarray(rotation_robot, dtype=np.float64) @ UMI_AXES_IN_ROBOT
+
+
+def umi_to_robot_rotation(rotation_umi: np.ndarray) -> np.ndarray:
+    """``R_exec = R_umi @ C.T``. Same ``C`` for left and right."""
+    return np.asarray(rotation_umi, dtype=np.float64) @ UMI_AXES_IN_ROBOT.T
+
+
+def apply_mirrored_v1_20d(frames: np.ndarray, *, to_umi: bool) -> np.ndarray:
+    """Convert both TCP orientations. Positions and grippers stay unchanged."""
+    frames = np.asarray(frames, dtype=np.float64)
+    if frames.shape[-1] != HAND_DIM:
+        raise ValueError(f"Expected last dimension {HAND_DIM}, got {frames.shape}")
+    converted = frames.copy()
+    basis = UMI_AXES_IN_ROBOT if to_umi else UMI_AXES_IN_ROBOT.T
+    for tcp in (LEFT_TCP, RIGHT_TCP):
+        matrix = pose9_to_matrix(frames[..., tcp])
+        matrix[..., :3, :3] = matrix[..., :3, :3] @ basis
+        converted[..., tcp] = matrix_to_pose9(matrix)
+    return converted
+
+
+def rebase_poses(
+    poses: np.ndarray,
+    anchor: np.ndarray,
+    home: np.ndarray,
+    yaw: float,
+) -> np.ndarray:
+    """Official rebase / replay, 1:1 metres:
+
+    ``p_arm = p_home + (p_umi - p_anchor) @ Rz.T``
+    ``R_arm = (Rz @ R_umi @ R_anchor.T @ Rz.T) @ R_home``
+    with ``Rz = rot_z(-yaw)``.
+    """
+    matrices = pose9_to_matrix(np.asarray(poses, dtype=np.float64))
+    anchor_m = as_homogeneous(anchor)
+    home_m = as_homogeneous(home)
+    rz = rot_z(-float(yaw))
+    out = np.zeros_like(matrices)
+    out[..., :3, 3] = home_m[:3, 3] + (matrices[..., :3, 3] - anchor_m[:3, 3]) @ rz.T
+    delta = rz @ matrices[..., :3, :3] @ anchor_m[:3, :3].T @ rz.T
+    out[..., :3, :3] = delta @ home_m[:3, :3]
+    out[..., 3, 3] = 1.0
+    return matrix_to_pose9(out)
+
+
+def rebase_vectors(
+    vectors: np.ndarray,
+    anchors: dict[str, np.ndarray],
+    homes: dict[str, np.ndarray],
+    yaw: float,
+) -> np.ndarray:
+    """Per-side-grouped ``[..., >=20]`` -> rebased ``[..., 20]``. Grippers pass through."""
+    vectors = np.asarray(vectors, dtype=np.float64)
+    if vectors.shape[-1] < HAND_DIM:
+        raise ValueError(f"Expected at least {HAND_DIM}D, got {vectors.shape}")
+    out = np.array(vectors[..., :HAND_DIM], dtype=np.float64)
+    for side, tcp in (("left", LEFT_TCP), ("right", RIGHT_TCP)):
+        out[..., tcp] = rebase_poses(vectors[..., tcp], anchors[side], homes[side], yaw)
+    return out
+
+
+def rebase_episode_from_head0(
+    states: np.ndarray,
+    left_home: np.ndarray,
+    right_home: np.ndarray,
+    *,
+    yaw_from_head: bool = True,
+) -> tuple[np.ndarray, float]:
+    """Rebase a 20/29/41D episode with each hand's own frame-0 TCP as the anchor.
+
+    Yaw comes only from the frame-0 headset +X heading when a head pose is present.
+    Full ``inv(T_head0)`` is not used. Translation is 1:1 metres.
+    """
+    states = np.asarray(states, dtype=np.float64)
+    if states.ndim != 2 or states.shape[-1] not in SOURCE_DIMS:
+        raise ValueError(f"Expected [T, 20|29|41] episode, got {states.shape}")
+    first = states[0]
+    anchors = {
+        "left": pose9_to_matrix(first[LEFT_TCP]),
+        "right": pose9_to_matrix(first[RIGHT_TCP]),
+    }
+    homes = {"left": as_homogeneous(left_home), "right": as_homogeneous(right_home)}
+    yaw = 0.0
+    if yaw_from_head and states.shape[-1] >= G1_STATE_DIM:
+        yaw = yaw_from_head_pose9(first[HEAD_POSE])
+    return rebase_vectors(states, anchors, homes, yaw), yaw
+
+
+def backpack_yaw_export_pose9(pose9: np.ndarray, head0_pose9: np.ndarray) -> np.ndarray:
+    """Backpack export: ``p_E = Rz(ψ0).T @ (p_W - h0)``, ``R_E = Rz(ψ0).T @ R_W``."""
+    pose_m = pose9_to_matrix(np.asarray(pose9, dtype=np.float64))
+    head_m = pose9_to_matrix(np.asarray(head0_pose9, dtype=np.float64))
+    psi0 = heading(head_m[:3, :3])
+    rz = rot_z(psi0)
+    out = np.zeros_like(pose_m)
+    delta = pose_m[..., :3, 3] - head_m[:3, 3]
+    out[..., :3, 3] = delta @ rz
+    out[..., :3, :3] = rz.T @ pose_m[..., :3, :3]
+    out[..., 3, 3] = 1.0
+    return matrix_to_pose9(out)
+
+
+def backpack_yaw_export_episode(states: np.ndarray) -> np.ndarray:
+    states = np.asarray(states, dtype=np.float64)
+    if states.ndim != 2 or states.shape[-1] not in (HAND_DIM, G1_STATE_DIM):
+        raise ValueError(f"Expected [T, 20|29] episode, got {states.shape}")
+    if states.shape[-1] < G1_STATE_DIM:
+        raise ValueError("Backpack yaw export needs the 29D headset pose")
+    head0 = states[0, HEAD_POSE]
+    out = states.copy()
+    for pose_slice in (LEFT_TCP, RIGHT_TCP, HEAD_POSE):
+        out[:, pose_slice] = backpack_yaw_export_pose9(states[:, pose_slice], head0)
+    return out
+
+
+def reject_full_head_inverse(use_head_inverse: bool) -> None:
+    if use_head_inverse:
+        raise ValueError("inv(T_head0) is forbidden; only pure yaw Rz(-heading) is allowed")
+
+
+def reject_hand_distance_scale(scale: float) -> None:
+    if abs(float(scale) - 1.0) > 1e-12:
+        raise ValueError("UMI-to-Gento translation is 1:1 metres; 461 mm / start_hand_distance is forbidden")
+
+
+def matrix_to_pink_pose(matrix: np.ndarray) -> np.ndarray:
+    """PinkPose: metres, row-major 4x4 flattened to 16. Translation at [3], [7], [11]."""
+    pose = np.asarray(matrix, dtype=np.float64)
+    if pose.shape != (4, 4):
+        raise ValueError(f"PinkPose source must be 4x4, got {pose.shape}")
+    if not np.all(np.isfinite(pose)):
+        raise ValueError("PinkPose contains NaN/Inf")
+    return pose.reshape(16).copy()
+
+
+def pink_pose_to_matrix(pink_pose: np.ndarray) -> np.ndarray:
+    values = np.asarray(pink_pose, dtype=np.float64).reshape(-1)
+    if values.shape != (16,):
+        raise ValueError(f"PinkPose must have 16 values, got {values.shape}")
+    if not np.all(np.isfinite(values)):
+        raise ValueError("PinkPose contains NaN/Inf")
+    return values.reshape(4, 4).copy()
+
+
+def _rx(angle: float) -> np.ndarray:
+    cosine, sine = np.cos(angle), np.sin(angle)
+    return np.array([[1.0, 0.0, 0.0], [0.0, cosine, -sine], [0.0, sine, cosine]], dtype=np.float64)
+
+
+def _ry(angle: float) -> np.ndarray:
+    cosine, sine = np.cos(angle), np.sin(angle)
+    return np.array([[cosine, 0.0, sine], [0.0, 1.0, 0.0], [-sine, 0.0, cosine]], dtype=np.float64)
+
+
+def _rz(angle: float) -> np.ndarray:
+    cosine, sine = np.cos(angle), np.sin(angle)
+    return np.array([[cosine, -sine, 0.0], [sine, cosine, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
+def tool_kine_to_matrix(tool_kine: np.ndarray) -> np.ndarray:
+    """PinkToolKine ``[x_mm, y_mm, z_mm, A_deg, B_deg, C_deg]`` -> metres 4x4.
+
+    Official ``pink_ik.cpp``: ``R = Rz(C) * Ry(B) * Rx(A)``. This is the only
+    place millimetres and degrees are converted. PinkPose stays in metres.
+    """
+    values = np.asarray(tool_kine, dtype=np.float64).reshape(-1)
+    if values.shape != (6,):
+        raise ValueError(f"PinkToolKine must have 6 values, got {values.shape}")
+    if not np.all(np.isfinite(values)):
+        raise ValueError("PinkToolKine contains NaN/Inf")
+    matrix = np.eye(4, dtype=np.float64)
+    matrix[:3, 3] = values[:3] * 1.0e-3
+    roll, pitch, yaw = np.deg2rad(values[3:])
+    matrix[:3, :3] = _rz(yaw) @ _ry(pitch) @ _rx(roll)
+    return matrix
+
+
+def matrix_to_tool_kine(matrix: np.ndarray) -> np.ndarray:
+    pose = np.asarray(matrix, dtype=np.float64)
+    if pose.shape != (4, 4):
+        raise ValueError(f"tool_kine source must be 4x4, got {pose.shape}")
+    rotation = pose[:3, :3]
+    pitch = float(np.arcsin(np.clip(-rotation[2, 0], -1.0, 1.0)))
+    if abs(np.cos(pitch)) > 1e-8:
+        roll = float(np.arctan2(rotation[2, 1], rotation[2, 2]))
+        yaw = float(np.arctan2(rotation[1, 0], rotation[0, 0]))
+    else:
+        roll = 0.0
+        yaw = float(np.arctan2(-rotation[0, 1], rotation[1, 1]))
+    return np.array(
+        [
+            pose[0, 3] * 1000.0,
+            pose[1, 3] * 1000.0,
+            pose[2, 3] * 1000.0,
+            np.degrees(roll),
+            np.degrees(pitch),
+            np.degrees(yaw),
+        ],
+        dtype=np.float64,
+    )
+
+
+def pink_pose_from_pose9_metres(pose9: np.ndarray) -> np.ndarray:
+    """Business poses stay in metres. Do not multiply by 1000 before PinkPose."""
+    return matrix_to_pink_pose(pose9_to_matrix(pose9))
+
+
+def require_main_rebased_dim(vector: np.ndarray, *, name: str = "state") -> np.ndarray:
+    vector = np.asarray(vector)
+    if vector.ndim == 0 or vector.shape[-1] != HAND_DIM:
+        dim = None if vector.ndim == 0 else vector.shape[-1]
+        hint = ""
+        if dim in (29, 41):
+            hint = " Raw 29D/41D recordings must be rebased to 20D first."
+        raise ValueError(f"XTac-UMI {name} must be {HAND_DIM}D; got {vector.shape}.{hint}")
+    return vector
+
+
+def require_frame_relative_dim(
+    vector: np.ndarray,
+    *,
+    use_head_pose: bool = False,
+    name: str = "state",
+) -> np.ndarray:
+    vector = np.asarray(vector)
+    expected = (G1_STATE_DIM,) if use_head_pose else (HAND_DIM, G1_STATE_DIM)
+    if vector.ndim == 0 or vector.shape[-1] not in expected:
+        raise ValueError(
+            f"XTac-UMI {name} must have dimensions in {expected} with "
+            f"use_head_pose={use_head_pose}; got {vector.shape}."
+        )
+    return vector
+
+
+def require_gento_joint_action(vector: np.ndarray) -> np.ndarray:
+    vector = np.asarray(vector)
+    if vector.ndim == 0 or vector.shape[-1] != GENTO_JOINT_DIM:
+        raise ValueError(
+            f"Gento joint client expects {GENTO_JOINT_DIM}D actions, got {vector.shape}. "
+            "20D UMI TCP actions are not accepted."
+        )
+    return vector
+
+
+def _relative_pose9_body(reference: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """``inv(T_ref) @ T_target``: ``R_rel = R_s.T @ R_a``."""
+    ref_m = pose9_to_matrix(np.asarray(reference, dtype=np.float64))
+    tgt_m = pose9_to_matrix(np.asarray(target, dtype=np.float64))
+    rotation_t = np.swapaxes(ref_m[..., :3, :3], -1, -2)
+    position = np.einsum("...ij,...j->...i", rotation_t, tgt_m[..., :3, 3] - ref_m[..., :3, 3])
+    relative = rotation_t @ tgt_m[..., :3, :3]
+    return np.concatenate((position, relative[..., :, 0], relative[..., :, 1]), axis=-1)
+
+
+def _compose_pose9_body(reference: np.ndarray, relative: np.ndarray) -> np.ndarray:
+    ref_m = pose9_to_matrix(np.asarray(reference, dtype=np.float64))
+    rel_m = pose9_to_matrix(np.asarray(relative, dtype=np.float64))
+    position = ref_m[..., :3, 3] + np.einsum("...ij,...j->...i", ref_m[..., :3, :3], rel_m[..., :3, 3])
+    absolute = ref_m[..., :3, :3] @ rel_m[..., :3, :3]
+    matrix = np.zeros_like(ref_m)
+    matrix[..., :3, :3] = absolute
+    matrix[..., :3, 3] = position
+    matrix[..., 3, 3] = 1.0
+    return matrix_to_pose9(matrix)
+
+
+def _relative_pose9_world(reference: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """World left multiply: ``R_rel = R_a @ R_s.T``, ``p_rel = p_a - p_s``."""
+    ref_m = pose9_to_matrix(np.asarray(reference, dtype=np.float64))
+    tgt_m = pose9_to_matrix(np.asarray(target, dtype=np.float64))
+    position = tgt_m[..., :3, 3] - ref_m[..., :3, 3]
+    relative = tgt_m[..., :3, :3] @ np.swapaxes(ref_m[..., :3, :3], -1, -2)
+    return np.concatenate((position, relative[..., :, 0], relative[..., :, 1]), axis=-1)
+
+
+def _pose_slices_for_dim(dim: int) -> tuple[slice, ...]:
+    if dim == HAND_DIM:
+        return (LEFT_TCP, RIGHT_TCP)
+    if dim == G1_STATE_DIM:
+        return (LEFT_TCP, RIGHT_TCP, HEAD_POSE)
+    raise ValueError(f"Expected 20D or 29D, got {dim}D")
+
+
+def main_cartesian_delta(state: np.ndarray, action: np.ndarray) -> np.ndarray:
+    """Official main 20D: TCP dims including rot6d are elementwise ``action - state``."""
+    state = require_main_rebased_dim(state, name="state")
+    action = require_main_rebased_dim(action, name="actions")
+    delta = np.array(action, dtype=np.float64, copy=True)
+    delta[..., MAIN_CARTESIAN_DELTA_MASK] = (
+        np.asarray(action, dtype=np.float64)[..., MAIN_CARTESIAN_DELTA_MASK]
+        - np.asarray(state, dtype=np.float64)[..., MAIN_CARTESIAN_DELTA_MASK]
+    )
+    return delta
+
+
+def relpose_body_se3(state: np.ndarray, action: np.ndarray) -> np.ndarray:
+    """Official relpose frame-relative: ``R_s.T @ R_a``. Grippers stay absolute."""
+    state = require_frame_relative_dim(state, name="state")
+    action = require_frame_relative_dim(action, name="actions")
+    if state.shape[-1] != action.shape[-1]:
+        raise ValueError(f"state/action dims differ: {state.shape} vs {action.shape}")
+    out = np.array(action, dtype=np.float64, copy=True)
+    for pose in _pose_slices_for_dim(state.shape[-1]):
+        out[..., pose] = _relative_pose9_body(state[..., pose], action[..., pose])
+    return out
+
+
+def relpose_body_se3_compose(state: np.ndarray, relative: np.ndarray) -> np.ndarray:
+    state = require_frame_relative_dim(state, name="state")
+    relative = require_frame_relative_dim(relative, name="actions")
+    out = np.array(relative, dtype=np.float64, copy=True)
+    for pose in _pose_slices_for_dim(state.shape[-1]):
+        out[..., pose] = _compose_pose9_body(state[..., pose], relative[..., pose])
+    return out
+
+
+def rebase_world_relrot(state: np.ndarray, action: np.ndarray) -> np.ndarray:
+    """Rebase internal increment: world-frame ``R_a @ R_s.T``."""
+    state = np.asarray(state)
+    action = np.asarray(action)
+    if state.ndim == 0 or action.ndim == 0 or state.shape[-1] not in (HAND_DIM, G1_STATE_DIM):
+        raise ValueError(f"rebase_world_relrot expects 20D or 29D, got {state.shape}")
+    if action.shape[-1] != state.shape[-1]:
+        raise ValueError(f"state/action dims differ: {state.shape} vs {action.shape}")
+    out = np.array(action, dtype=np.float64, copy=True)
+    for pose in _pose_slices_for_dim(state.shape[-1]):
+        out[..., pose] = _relative_pose9_world(state[..., pose], action[..., pose])
+    return out
+
+
+def encode_relative_action(
+    contract: RelativeContract,
+    state: np.ndarray,
+    action: np.ndarray,
+) -> np.ndarray:
+    if contract == "main_cartesian_delta":
+        return main_cartesian_delta(state, action)
+    if contract == "relpose_body_se3":
+        return relpose_body_se3(state, action)
+    if contract == "rebase_world_relrot":
+        return rebase_world_relrot(state, action)
+    raise ValueError(
+        f"Unknown relative-action contract {contract!r}. Use one of {RELATIVE_CONTRACTS}."
+    )

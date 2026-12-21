@@ -12,7 +12,7 @@ scripts/serve_policy.py  <── WebSocket ──>  examples/<robot>/main.py
 （加载 checkpoint，0.0.0.0:8000）            （读传感器、发 observation、执行 action）
 ```
 
-- 服务端：`scripts/serve_policy.py` 加载训练配置和 checkpoint，用 `WebsocketPolicyServer` 监听 `0.0.0.0:<port>`，默认端口 8000。这部分和上游 openpi 一致。
+- 服务端：`scripts/serve_policy.py` 加载训练配置和 checkpoint，用 `WebsocketPolicyServer` 监听 `0.0.0.0:<port>`，默认端口 8000。CLI 是本仓库官方入口 `policy:checkpoint --policy.config --policy.dir`。
 - 客户端：每台机器人一个 `examples/<robot>/main.py`，通过 `packages/xense-client` 里的 `WebsocketClientPolicy` 连接服务端，再用 `ActionChunkBroker`（普通分块执行）或 `RTCActionChunkBroker`（实时修正）消费动作块。
 
 ## 1. 启动策略服务端（GPU 机器）
@@ -125,7 +125,7 @@ mamba run -n lerobot-xense python -m examples.bi_flexiv_rizon4_rt.main \
 |---|---|---|
 | `--args.robot-recipe` | 必填 | 台架 recipe 名或路径 |
 | `--args.host` / `--args.port` | `localhost` / `8000` | 策略服务端地址 |
-| `--args.runtime-hz` | `20.0` | 推理/执行频率 |
+| `--args.runtime-hz` | `30.0` | 推理/执行频率，以当前 `examples/bi_flexiv_rizon4_rt/main.py` 为准 |
 | `--args.action-horizon` | `50` | 每个动作块的步数 |
 | `--args.stiffness-ratio` | `0.2` | 笛卡尔刚度（0–1），首次上机建议 `0.1` |
 | `--args.inner-control-hz` | `1000` | 1 kHz RT 循环多久取一次新指令 |
@@ -148,96 +148,35 @@ mamba run -n lerobot-xense python -m examples.bi_flexiv_rizon4_rt.main \
 
 `--args.pico4-intervention` 和 `--args.rtc-enabled` 不能同时开，程序启动时会直接拒绝。
 
-## 4. Gento（21 维关节，ROS 2 `/tj` 接口）
+## 4. Gento / 天机（不可运行）
 
-### 现状（先看这一段）
+本节旧命令会默认真机动臂，或去加载本仓不存在的配置。两条入口已冻结：
 
-客户端 `examples/gento/main.py` 移植自 `openpi_tj_data_collector`（分支 `openpi_tj_trian_New`）的 `vla_client/openpi_client_gento.py`；服务端 `scripts/gento_serve_policy.py` 移植自同一仓库的 `scripts/serve_policy_gento_ws.py`。
+- `examples/gento/main.py`：启动即退出。旧行为是 ROS 2 `/tj` 21 维关节客户端，默认 `--policy-host 6.6.7.1`，默认发控制指令。
+- `scripts/gento_serve_policy.py`：启动即退出。默认配置名 `pi05_gento_finetune` 和默认 checkpoint 路径不存在。输出图像是 HWC，官方 `*Inputs` 要 CHW。
 
-客户端不在本地解码图像，而是把四宫格压缩包原样发出去：
+本仓库没有 `gento_policy.py`、`LeRobotGentoDataConfig`、`pi05_gento.yaml` 或 `pi05_gento_finetune`。`get_config` 找不到这些名字。配置落地之前，Gento / 天机策略服务不能启动。
 
-```
-{"compressed_image": {packets, format, quad_width, quad_height, image_size},
- "state": 21 维, "prompt": "..."}
-```
-
-`gento_serve_policy.py` 负责解码（JPEG/PNG/H264）并拆四宫格：左上是 `cam_high`，左下是 `cam_left_wrist`，右下是 `cam_right_wrist`，两路腕部图底部 48 行置零，再缩放到 224。普通的 `scripts/serve_policy.py` 没有这一步，Gento 不能用它。
-
-**还缺的一样：** 本仓库没有 Gento 的训练配置（默认的 `pi05_gento_finetune`），也没有 `GentoInputs/GentoOutputs` 变换。`get_config` 找不到配置时服务端会直接报错。只放一个 YAML 不够：YAML 的 `data.type` 必须是 `registry.py` 里注册过的 DataConfig，而 `LeRobotGentoDataConfig` 和 `gento_policy.py` 本仓库都没有。要先把这两样从 `openpi_tj_data_collector` 移植过来并注册，再写 `configs/<name>.yaml`，用 `--config-name` 指定。
-
-### 启动服务端
+离线只允许：
 
 ```bash
-cd ~/xense-openpi-tactile-tianji
-uv run scripts/gento_serve_policy.py \
-    --checkpoint-dir <checkpoint 目录> \
-    --config-name <配置名> \
-    --port 8000
+python examples/gento/replay.py --run examples/gento/runs/dry-run.yaml
 ```
 
-参数：`--chunk-size 30`（返回的动作块截到前 30 步），`--state-dim 21` 和 `--action-dim 21`，`--default-prompt`，`--record`，`--no-warmup`（跳过启动时用零图做的一次预热推理）。checkpoint 目录里要有 `params/` 或 `model.safetensors`。
-
-### 机器人准备
-
-在机器人的 ROS 2 环境里（需要 `rclpy`、`marvin_msgs`）：
+默认 `dry_run=true`、`speed_scale=0.25`，Mock 后端不连真机。训练配置真正落地后，服务端只使用官方入口：
 
 ```bash
-ros2 service call /tj/control/clear_fault std_srvs/srv/Trigger "{}"
-ros2 service call /tj/control/set_ready   std_srvs/srv/Trigger "{}"
-ros2 service call /tj/control/set_mode    marvin_msgs/srv/Int "{data: 3}"
+python scripts/serve_policy.py --port=8000 policy:checkpoint \
+    --policy.config=<真实存在的配置名> \
+    --policy.dir=<checkpoint>
 ```
 
-确认这些话题有数据：`/tj/joint_states`（19 个关节位置）、`/tj/info/gripper_feedback_L`、`/tj/info/gripper_feedback_R`、`/quad_tile/compressed_undistorted`。
-
-### 客户端
-
-```bash
-cd ~/xense-openpi-tactile-tianji
-pip install -e packages/xense-client
-python -m examples.gento.main \
-    --policy-host 6.6.7.1 \
-    --policy-port 8000 \
-    --task-prompt "uncap the pen"
-```
-
-启动流程：等第一帧观测（`--state-timeout` 20 s），然后发 1 s 保持指令，调用 `/tj/control/set_input` 置 3（Custom 输入），再用 3 s 走到预设起始姿态，最后进入推理循环。退出时把 `set_input` 置回 0。
-
-常用参数：
-
-| 参数 | 默认 | 说明 |
-|---|---|---|
-| `--policy-host` / `--policy-port` | `6.6.7.1` / `8000` | 策略服务端 |
-| `--task-prompt` | `uncap the pen` | 语言指令 |
-| `--action-rate` | `30` | 策略动作关键帧频率（Hz） |
-| `--control-rate` | `200` | 插值后发布 ROS 指令的频率（Hz） |
-| `--replan-steps` | `6` | 每个动作块执行几步后重新推理 |
-| `--image-size` | `224` | 发给策略的方图边长 |
-| `--disable-action-post` | 关 | 只推理不发控制指令，首次联调用 |
-| `--no-set-custom-input` | — | 不切 `set_input`（手动控制输入源时用） |
-| `--no-startup-pose` | — | 跳过起始姿态 |
-| `--max-angular-step` | `0.12` rad | 每步关节角限幅 |
-| `--max-lift-step` | `0.01` m | 每步升降限幅 |
-| `--max-gripper-step` | `0.2` | 每步夹爪限幅（0..1） |
-| `--cv-show-inputs` | 关 | 用 OpenCV 显示输入图像 |
-
-state 和 action 都是 21 维，顺序如下：
-
-| 下标 | 含义 |
-|---|---|
-| 0–6 | 左臂 7 关节 |
-| 7 | 左夹爪（0..1） |
-| 8–14 | 右臂 7 关节 |
-| 15 | 右夹爪（0..1） |
-| 16 | 升降 lift |
-| 17, 18 | waist_yaw, waist_pitch |
-| 19, 20 | head_yaw, head_pitch |
-
-动作分别发到 `/tj/control/user/joint_cmd_A`、`joint_cmd_B`、`joint_cmd_body`、`joint_cmd_head` 和 `/tj/control/gripperValueL/R`。注意 `joint_cmd_body` 的顺序是 `[lift, waist_pitch, waist_yaw, ...]`，和 21 维向量里腰部 yaw 在前、pitch 在后相反，客户端里已经做了换序。
+不要再复制旧稿里的 `gento_serve_policy.py`、`6.6.7.1`、或 `python -m examples.gento.main`。`change-readme.md` 是过期施工单。
 
 ## 5. 上机检查清单
 
 1. 服务端日志出现 `Creating server`，客户端能连上并打印 metadata。
-2. 先跑空跑：BiARX5 用 `--dry_run`，BiFlexiv 用 `--args.dry-run`，Gento 用 `--disable-action-post`。看打印出的动作维度和数值范围是否和训练数据一致。
+2. 先跑空跑：BiARX5 用 `--dry_run`，BiFlexiv 用 `--args.dry-run`。Gento / 天机旧客户端已冻结；离线只跑 `examples/gento/replay.py` 且保持 `dry_run=true`。
 3. 确认图像键名、相机顺序和训练时一致。三套机器人的相机映射都在各自 policy 的 `*Inputs` 里。
 4. 真跑时先调低刚度或限幅，手放在急停上。
 5. 推理延迟大时，先查网络（BiFlexiv 必须分网口），再考虑开 RTC 或调小 `replan_steps` / `action_horizon`。
@@ -245,4 +184,4 @@ state 和 action 都是 21 维，顺序如下：
 ## 已知问题
 
 - 本机 `scripts/check_cuda_stack.py` 报 torchcodec 加载 `libnppicc.so.12` 失败。这只影响用 torchcodec 解码视频（训练读数据）；推理服务端不解视频，一般不受影响。
-- Gento 还缺训练配置和 policy 变换，见第 4 节。
+- Gento / 天机还缺训练配置和 policy 变换，旧客户端与私有服务脚本已冻结，见第 4 节。

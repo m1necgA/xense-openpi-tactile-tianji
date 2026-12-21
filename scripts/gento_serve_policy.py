@@ -1,6 +1,26 @@
 #!/usr/bin/env python3
+"""DEPRECATED / DO NOT RUN ON REAL HARDWARE
+
+This private Gento serving script is frozen. Its default config name
+`pi05_gento_finetune` and default checkpoint path do not exist in this
+repository. It also emits HWC images, while official XTac-UMI inputs expect
+CHW. Do not use it to drive a robot.
+
+When a real Gento / Tianji training config exists, serve with the official
+entry:
+    python scripts/serve_policy.py --port=8000 policy:checkpoint \\
+        --policy.config=<real-config-name> --policy.dir=<checkpoint>
+
+The original source below is kept only so git history stays readable.
+"""
 
 from __future__ import annotations
+
+if __name__ == "__main__":
+    raise SystemExit(
+        "DEPRECATED / DO NOT RUN ON REAL HARDWARE: scripts/gento_serve_policy.py is frozen. "
+        "Use scripts/serve_policy.py after a real training config exists."
+    )
 
 from collections.abc import Mapping
 import dataclasses
@@ -234,6 +254,10 @@ def serve(policy: GentoPi05Policy, args: Args) -> None:
 
 
 def main(args: Args) -> None:
+    raise SystemExit(
+        "DEPRECATED / DO NOT RUN ON REAL HARDWARE: scripts/gento_serve_policy.py is frozen. "
+        "Use scripts/serve_policy.py after a real training config exists."
+    )
     logging.basicConfig(level=logging.INFO, force=True)
     logger.info("checkpoint: %s", args.checkpoint_dir)
     logger.info("config: %s", args.config_name)

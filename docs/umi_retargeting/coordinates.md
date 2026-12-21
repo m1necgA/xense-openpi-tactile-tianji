@@ -1,6 +1,8 @@
 # 坐标系
 
 > 本文及世界坐标系插图来自 [Xense Robotics 的 XTac-UMI-G1 文档](https://github.com/XenseRobotics-AI/XTac-UMI-G1-Docs/blob/548e75393bcf05ea947f67bb9cc519c3cca8f0a6/docs/common/coordinates.md)，采用 [Apache-2.0](../../LICENSE) 许可。此处调整了链接和排版，以便在 GitHub 阅读。
+>
+> 本页描述采集 / 背包导出。它不是 `rebase_umi_dataset.py`，也不是 Gento 旧稿里的 `inv(T_head0)`。官方 rebase 用每只手自己的第 0 帧 TCP 做锚点，再用纯 yaw `Rz(-yaw0)` 接到机器人 home。
 
 本页定义位姿数据所在的坐标系：世界坐标系在哪、朝哪，以及采集时怎么看位姿是否正确。两种形态的位姿都来自同一套 Pico4 头显与追踪器，坐标系定义相同；查看位姿的界面不同，那一段用「背包版 / PC 版」标签页分开写。
 
@@ -17,7 +19,7 @@
 
 ![启动瞬间冻结的世界坐标系](figures/world-frame-origin.webp)
 
-坐标系只在启动瞬间跟着头显，冻结后固定在空间中，转头、走动都不会带动它；重启 XTac UMI XR 会重新建系，原点和方向都会变。因此启动时要与机器人朝向一致（朝机器人的正前方），使 X 轴与之对齐；同一数据集采集期间不要重启，操作步骤见[启动与坐标系对齐](https://xenserobotics-ai.github.io/XTac-UMI-G1-Docs/common/pico4/#pico-frame)。
+坐标系只在启动瞬间跟着头显，冻结后固定在空间中，转头、走动都不会带动它；重启 XTac UMI XR 会重新建系，原点和方向都会变。采集时仍建议面向作业区。部署到机器人时，官方 Flexiv 路径用第 0 帧头显 yaw 或双手航向估计 `Rz`，不要求 Pico 世界 X 事先等于机器人 X。同一数据集采集期间不要重启，操作步骤见[启动与坐标系对齐](https://xenserobotics-ai.github.io/XTac-UMI-G1-Docs/common/pico4/#pico-frame)。
 
 数据集里所有位姿都以这个世界系为参考：PC 版落盘的是末端 TCP 位姿 `tcp.x/y/z` 加 6D 旋转 `r1..r6`（旋转矩阵前两列，约定见[每帧记录内容](https://xenserobotics-ai.github.io/XTac-UMI-G1-Docs/pc/recording/#53)）；背包版 MCAP 里记录头显与追踪器的位姿；背包版导出数据的原点另有规定，见下一节。
 

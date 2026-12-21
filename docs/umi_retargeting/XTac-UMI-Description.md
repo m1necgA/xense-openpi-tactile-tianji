@@ -26,7 +26,7 @@ ros2 launch taccap_description display.launch.py with_mount:=true
 ros2 launch taccap_master_description display.launch.py side:=left
 ```
 
-挂到机械臂法兰时，`+Z` 沿工具轴，用 `rpy="0 0 θ"` 设定绕 Z 的安装相位。父 link 一般是 `tool0`，子 link 是 `<side>_taccap_base_link`。
+挂到机械臂法兰时，`+Z` 沿工具轴，用 `rpy="0 0 θ"` 设定绕 Z 的安装相位。父 link 一般是 `tool0`，子 link 是 `<side>_taccap_base_link`。这是夹爪装到臂上的法兰约定。手持采集写入数据集的 `tcp.*` 使用 mirrored-v1 / UMI EE：平放时 X 前、Y 左、Z 上，指尖沿 +X。不要用法兰 +Z 去解释数据集里的 `r1..r6`。
 
 不装 ROS 时：
 

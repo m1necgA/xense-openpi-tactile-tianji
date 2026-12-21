@@ -1,3 +1,7 @@
+# 归档 / 过期：不是本仓 Stage 1 现状
+
+> **归档声明（2026-12-21）**：本文记录的是 a800 上另一条 N0-VTLA Stage 1 训练线（`/mnt/data/vtla-stage1-taccap-20261124/scripts/`，`from n0vtla.models import model`）。本仓没有 `train_stage1.py`、`fast_video.py`、`n0vtla`。本仓 `_collate_fn` 已返回 Torch 张量，不能再用本文的 numpy collate 描述当前 loader。下文原文保留，只供追溯。
+
 # Stage 1 训练脚本修改记录（2026-12-04）
 
 本文记录 a800 上 Stage 1 训练脚本的两项修改：数据加载提速，以及每个 epoch 重新洗牌。

@@ -1,0 +1,66 @@
+# Tianji Marvin template. Not a field calibration.
+# Uncalibrated identity extrinsics: dry-run / mock only. Do not treat as home.
+# PinkPose: metres, row-major 4x4. PinkToolKine: flange millimetres + degrees.
+# Official rebase is 1:1 metres + pure yaw. Forbidden: inv(T_head0), 461 mm scale.
+
+schema: tianji_marvin_template_v1
+robot_recipe: tianji-marvin.template
+simulate: true
+dry_run: true
+execute: false
+speed_scale: 0.25
+
+units:
+  pink_pose_translation: m
+  pink_pose_rotation: rad
+  pink_pose_layout: row_major_4x4
+  tool_kine_translation: mm
+  tool_kine_rpy: deg
+
+robot_ip: 127.0.0.1
+planner_hz: 300
+io_hz: 1000
+enable_body: false
+enable_head: false
+enable_gripper: false
+
+# Force-on. Official libpytianji defaults leave these checks off.
+enable_workspace_check: true
+enable_inter_arm_distance_check: true
+enable_table_check: true
+
+workspace_min_m: [-0.80, -0.80, 0.03]
+workspace_max_m: [0.80, 0.80, 1.20]
+table_z_m: 0.00
+table_margin_m: 0.03
+min_tcp_distance_m: 0.18
+max_step_m: 0.05
+max_step_deg: 15.0
+max_displacement_m: 0.35
+watchdog_timeout_s: 0.20
+max_joint_velocity_deg_s: 180.0
+startup_interp: true
+
+# Row-major 4x4, translation in metres. Replace after on-site FK + tape measure.
+T_world_left_base:
+  - [1.0, 0.0, 0.0, 0.0]
+  - [0.0, 1.0, 0.0, 0.0]
+  - [0.0, 0.0, 1.0, 0.0]
+  - [0.0, 0.0, 0.0, 1.0]
+T_world_right_base:
+  - [1.0, 0.0, 0.0, 0.0]
+  - [0.0, 1.0, 0.0, 0.0]
+  - [0.0, 0.0, 1.0, 0.0]
+  - [0.0, 0.0, 0.0, 1.0]
+
+# [x_mm, y_mm, z_mm, A_deg, B_deg, C_deg], R = Rz(C)*Ry(B)*Rx(A)
+left_tool_kine: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+right_tool_kine: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+# Placeholder start joints in radians. Not a measured home.
+left_start_q_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+right_start_q_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+notes: >
+  Default dry_run=true, execute=false, speed_scale=0.25.
+  Hardware dispatch requires an explicit later review. This template is uncalibrated.

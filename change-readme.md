@@ -1,3 +1,7 @@
+# 归档 / 过期：不要按本文启动 Gento
+
+> **归档声明（2026-12-21）**：本文是 2026-12-02 的施工单，对照提交 `50c8196`。当时仓库还没有 Gento 示例。现在 `examples/gento/main.py` 与 `scripts/gento_serve_policy.py` 已经落地，但两条入口都已冻结，禁止真机运行。计划中的 `gento_policy.py`、`LeRobotGentoDataConfig`、`pi05_gento.yaml`、`scripts/serve_policy_gento_ws.py` 仍未提交。现行说明以 `examples/gento/README.md` 为准。下文原文保留，只供追溯。
+
 # 改动说明：给 xense-openpi-tactile-tianji 加 Gento 推理客户端
 
 日期：2026-12-02。

@@ -168,7 +168,7 @@ FTP-1 预训练里没有千觉传感器，[TacVerse](https://huggingface.co/data
 
 键名和本仓库数据加载器认的命名一致（`TACTILE_KEY_MARKER = "tactile"`）。本仓库锁的是 `lerobot>=0.5,<0.6`，应该能读 v3.0，没实测。
 
-待确认：TacVerse 写的传感器型号是 Neutron，而 `tactile-sensors.md` 依据 XTac-UMI G1 文档仓库写的是 GS-PS。可能是同一个东西的两个名字，也可能型号换过。混用前要确认，同时注意旧版 PC 数采的左右镜像问题。
+待确认：TacVerse 写的传感器型号是 Neutron，而 `tactile-sensors.md` 依据 XTac-UMI G1 文档仓库写的是 GS-PS。可能是同一个东西的两个名字，也可能型号换过。本审计没有打开 TacVerse `info.json` 实物，型号是否改名仍未知。混用前要确认。PC 采集须用 `xense-taccap-lerobot` ≥ 0.1.6；旧库方向修复是触觉图整图左右翻转一次，禁止与新方向库混进同一数据集。
 
 ## 五、论文结果
 
@@ -222,7 +222,7 @@ Flexiv 机械臂、Robotiq 夹爪、千觉传感器，每个任务 100 条示范
 2. 读 `src/openpi/dataset_zarr.py`，确认下面几处：
    - **相机**：数据文档写的是按 `camera_main_rgb → camera_ego_rgb → right_wrist_camera_rgb → left_wrist_camera_rgb` 的优先级查找，要确认双腕相机是否都会被用上，还是只取一路。本仓库的 XTac-UMI 策略同时用左右两路腕部相机。
    - **触觉预处理**：有没有做背景差分；400×700 缩到 224×224 是直接拉伸还是填充。论文只说缩放到 224×224。
-   - **动作表示**：腕部位姿在世界系下用绝对值还是相对值。本仓库 XTac-UMI 用的是夹爪自身坐标系下的相对位姿（`XtacUmiRelativeActions`）或基于固定起点的 delta。
+   - **动作表示**：腕部位姿在世界系下用绝对值还是相对值。本仓库现行 XTac-UMI 合同是先 rebase 成 20D 绝对 TCP，再按当前 state 做笛卡尔 delta：TCP 18 维（含 rot6d）逐元素 `action - state`，夹爪保持绝对。`src/openpi/policies/` 里没有 `XtacUmiRelativeActions`。
 
 ### 第 1 步：数据转换
 
