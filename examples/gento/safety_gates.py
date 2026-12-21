@@ -19,12 +19,15 @@ DEFAULT_EXECUTE = False
 DEFAULT_SPEED_SCALE = 0.25
 DEFAULT_MAX_STEP_M = 0.05
 DEFAULT_MAX_STEP_DEG = 15.0
+TABLE_MARGIN_M = 0.015
 DEFAULT_TABLE_MARGIN_M = 0.03
 DEFAULT_MIN_TCP_DISTANCE_M = 0.18
 DEFAULT_MAX_TRACKING_ERROR_M = 0.020
 DEFAULT_WATCHDOG_S = 0.20
 DEFAULT_MAX_DISPLACEMENT_M = 0.35
 DEFAULT_MAX_JOINT_VELOCITY_DEG_S = 180.0
+DEFAULT_MAX_TCP_OBS_AGE_S = 0.050
+DEFAULT_MAX_IMAGE_OBS_AGE_S = 0.100
 
 
 class SafetyGateError(RuntimeError):
@@ -385,6 +388,8 @@ class SafetyGates:
         last_feedback_s: float,
         now_s: float,
         *,
+        measured_left_sdk: np.ndarray | None = None,
+        measured_right_sdk: np.ndarray | None = None,
         require_dispatch: bool = True,
     ) -> tuple[np.ndarray, np.ndarray]:
         prev_l_w = self.sdk_to_world("left", previous_left_sdk)
@@ -400,6 +405,10 @@ class SafetyGates:
             now_s,
             require_dispatch=require_dispatch,
         )
+        if measured_left_sdk is not None and measured_right_sdk is not None:
+            meas_l_w = self.sdk_to_world("left", measured_left_sdk)
+            meas_r_w = self.sdk_to_world("right", measured_right_sdk)
+            self.check_tracking_error(meas_l_w, meas_r_w, prev_l_w, prev_r_w)
         return next_l_w, next_r_w
 
     def evaluate_command(

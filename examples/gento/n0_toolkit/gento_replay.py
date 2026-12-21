@@ -1,145 +1,47 @@
-"""Gento 离线 Replay：官方 1:1 锚定、Pink 单位隔离、Mock 后端。"""
+"""Gento 离线 Replay（N0 工具包入口）：复用 ``examples/gento/{tianji_frames,safety_gates,replay}.py``。"""
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from pathlib import Path
+import sys
 import time
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 
 import numpy as np
-import yaml
 
-from gento_safety_gates import (
+_GENTO_DIR = str(Path(__file__).resolve().parent.parent)
+if _GENTO_DIR not in sys.path:
+    sys.path.insert(0, _GENTO_DIR)
+
+from gento_safety_gates import (  # noqa: E402
     SafetyConfig,
     SafetyGateError,
     SafetyGates,
     interpolate_pose,
     rotation_step_deg,
 )
+from replay import (  # noqa: E402,F401
+    MockTianjiBackend,
+    TianjiBackend,
+    TianjiState,
+    vector20_from_state,
+)
+from safety_gates import load_yaml  # noqa: E402
+from tianji_frames import (  # noqa: E402,F401
+    HAND_DIM,
+    LEFT_TCP,
+    RIGHT_TCP,
+    heading as heading_from_rotation,
+    matrix_to_pink_pose,
+    matrix_to_pose9,
+    matrix_to_tool_kine,
+    pink_pose_to_matrix,
+    pose9_to_matrix,
+    rot_z,
+    tool_kine_to_matrix,
+)
 
-LEFT_TCP = slice(0, 9)
-RIGHT_TCP = slice(10, 19)
-HAND_DIM = 20
 # Hengdong 文档中的 461 mm 肩距只作对照，本模块永不用于缩放。
-
-
-def pose9_to_matrix(pose: np.ndarray) -> np.ndarray:
-    pose = np.asarray(pose, dtype=np.float64)
-    if pose.shape[-1] != 9:
-        raise ValueError(f"Expected pose last dimension 9, got {pose.shape}")
-    first = pose[..., 3:6]
-    second = pose[..., 6:9]
-    first_norm = np.linalg.norm(first, axis=-1, keepdims=True)
-    if np.any(first_norm < 1e-8):
-        raise ValueError("Invalid 6D rotation: first column has zero norm")
-    first = first / first_norm
-    second = second - np.sum(first * second, axis=-1, keepdims=True) * first
-    second_norm = np.linalg.norm(second, axis=-1, keepdims=True)
-    if np.any(second_norm < 1e-8):
-        raise ValueError("Invalid 6D rotation: columns are linearly dependent")
-    second = second / second_norm
-    third = np.cross(first, second)
-    matrix = np.zeros(pose.shape[:-1] + (4, 4), dtype=np.float64)
-    matrix[..., :3, :3] = np.stack((first, second, third), axis=-1)
-    matrix[..., :3, 3] = pose[..., :3]
-    matrix[..., 3, 3] = 1.0
-    return matrix
-
-
-def matrix_to_pose9(matrix: np.ndarray) -> np.ndarray:
-    matrix = np.asarray(matrix, dtype=np.float64)
-    return np.concatenate((matrix[..., :3, 3], matrix[..., :3, 0], matrix[..., :3, 1]), axis=-1)
-
-
-def rot_z(angle: float) -> np.ndarray:
-    cosine, sine = np.cos(angle), np.sin(angle)
-    return np.array([[cosine, -sine, 0.0], [sine, cosine, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-
-
-def heading_from_rotation(rotation: np.ndarray) -> float:
-    rotation = np.asarray(rotation, dtype=np.float64)
-    return float(np.arctan2(rotation[1, 0], rotation[0, 0]))
-
-
-def matrix_to_pink_pose(matrix: np.ndarray) -> np.ndarray:
-    """PinkPose: 米制 4x4 行主序，平移在 [3],[7],[11]。"""
-    pose = np.asarray(matrix, dtype=np.float64)
-    if pose.shape != (4, 4):
-        raise ValueError(f"PinkPose source must be 4x4, got {pose.shape}")
-    if not np.all(np.isfinite(pose)):
-        raise ValueError("PinkPose contains NaN/Inf")
-    return pose.reshape(16).copy()
-
-
-def pink_pose_to_matrix(pink_pose: np.ndarray) -> np.ndarray:
-    values = np.asarray(pink_pose, dtype=np.float64).reshape(-1)
-    if values.shape != (16,):
-        raise ValueError(f"PinkPose must have 16 values, got {values.shape}")
-    return values.reshape(4, 4).copy()
-
-
-def _rx(angle: float) -> np.ndarray:
-    c, s = np.cos(angle), np.sin(angle)
-    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=np.float64)
-
-
-def _ry(angle: float) -> np.ndarray:
-    c, s = np.cos(angle), np.sin(angle)
-    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
-
-
-def _rz(angle: float) -> np.ndarray:
-    c, s = np.cos(angle), np.sin(angle)
-    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-
-
-def tool_kine_to_matrix(tool_kine: np.ndarray) -> np.ndarray:
-    """PinkToolKine [x_mm, y_mm, z_mm, A_deg, B_deg, C_deg] -> 米制 4x4。
-
-    与官方 ``pink_ik.cpp`` 一致：``R = Rz(C) * Ry(B) * Rx(A)``。
-    """
-    values = np.asarray(tool_kine, dtype=np.float64).reshape(-1)
-    if values.shape != (6,):
-        raise ValueError(f"PinkToolKine must have 6 values, got {values.shape}")
-    if not np.all(np.isfinite(values)):
-        raise ValueError("PinkToolKine contains NaN/Inf")
-    matrix = np.eye(4, dtype=np.float64)
-    matrix[:3, 3] = values[:3] * 1.0e-3
-    roll, pitch, yaw = np.deg2rad(values[3:])
-    matrix[:3, :3] = _rz(yaw) @ _ry(pitch) @ _rx(roll)
-    return matrix
-
-
-def matrix_to_tool_kine(matrix: np.ndarray) -> np.ndarray:
-    pose = np.asarray(matrix, dtype=np.float64)
-    rotation = pose[:3, :3]
-    pitch = float(np.arcsin(np.clip(-rotation[2, 0], -1.0, 1.0)))
-    if abs(np.cos(pitch)) > 1e-8:
-        roll = float(np.arctan2(rotation[2, 1], rotation[2, 2]))
-        yaw = float(np.arctan2(rotation[1, 0], rotation[0, 0]))
-    else:
-        roll = 0.0
-        yaw = float(np.arctan2(-rotation[0, 1], rotation[1, 1]))
-    return np.array(
-        [
-            pose[0, 3] * 1000.0,
-            pose[1, 3] * 1000.0,
-            pose[2, 3] * 1000.0,
-            np.degrees(roll),
-            np.degrees(pitch),
-            np.degrees(yaw),
-        ],
-        dtype=np.float64,
-    )
-
-
-def load_yaml(path: str | Path) -> dict[str, Any]:
-    payload = yaml.safe_load(Path(path).read_text()) or {}
-    if not isinstance(payload, dict):
-        raise ValueError(f"YAML root must be a mapping: {path}")
-    return payload
 
 
 def _matrix_from_yaml(value: Any, name: str) -> np.ndarray:
@@ -202,95 +104,6 @@ class GentoUmiFrameBridge:
         out[LEFT_TCP] = matrix_to_pose9(self.map_pose(vector[LEFT_TCP], left_anchor, left_home, yaw_rad))
         out[RIGHT_TCP] = matrix_to_pose9(self.map_pose(vector[RIGHT_TCP], right_anchor, right_home, yaw_rad))
         return out
-
-
-@dataclass
-class TianjiState:
-    left_tcp: np.ndarray
-    right_tcp: np.ndarray
-    timestamp_s: float
-    q: np.ndarray | None = None
-
-
-class TianjiBackend(ABC):
-    @abstractmethod
-    def connect(self) -> None: ...
-
-    @abstractmethod
-    def get_state(self) -> TianjiState: ...
-
-    @abstractmethod
-    def submit_cartesian(self, left_tcp: np.ndarray, right_tcp: np.ndarray) -> None: ...
-
-    @abstractmethod
-    def hold(self) -> None: ...
-
-    @abstractmethod
-    def estop(self) -> None: ...
-
-    @abstractmethod
-    def disconnect(self) -> None: ...
-
-
-class MockTianjiBackend(TianjiBackend):
-    """离线 CI 后端。记录指令，不碰硬件。"""
-
-    def __init__(
-        self,
-        left_tcp: np.ndarray | None = None,
-        right_tcp: np.ndarray | None = None,
-        clock: Callable[[], float] | None = None,
-    ) -> None:
-        self.clock = clock or (lambda: 0.0)
-        self.left_tcp = np.eye(4) if left_tcp is None else np.asarray(left_tcp, dtype=np.float64).copy()
-        self.right_tcp = np.eye(4) if right_tcp is None else np.asarray(right_tcp, dtype=np.float64).copy()
-        if left_tcp is None:
-            self.left_tcp[:3, 3] = [0.35, 0.20, 0.25]
-        if right_tcp is None:
-            self.right_tcp[:3, 3] = [0.35, -0.20, 0.25]
-        self.connected = False
-        self.held = False
-        self.estopped = False
-        self.commands: list[tuple[np.ndarray, np.ndarray]] = []
-        self.last_feedback_s = float(self.clock())
-
-    def connect(self) -> None:
-        self.connected = True
-        self.last_feedback_s = float(self.clock())
-
-    def get_state(self) -> TianjiState:
-        if not self.connected:
-            raise RuntimeError("MockTianjiBackend is not connected")
-        self.last_feedback_s = float(self.clock())
-        return TianjiState(
-            left_tcp=self.left_tcp.copy(),
-            right_tcp=self.right_tcp.copy(),
-            timestamp_s=self.last_feedback_s,
-        )
-
-    def submit_cartesian(self, left_tcp: np.ndarray, right_tcp: np.ndarray) -> None:
-        if not self.connected:
-            raise RuntimeError("MockTianjiBackend is not connected")
-        if self.estopped:
-            raise RuntimeError("MockTianjiBackend is in estop")
-        self.left_tcp = np.asarray(left_tcp, dtype=np.float64).copy()
-        self.right_tcp = np.asarray(right_tcp, dtype=np.float64).copy()
-        self.held = False
-        self.commands.append((self.left_tcp.copy(), self.right_tcp.copy()))
-        self.last_feedback_s = float(self.clock())
-
-    def hold(self) -> None:
-        self.held = True
-
-    def estop(self) -> None:
-        self.estopped = True
-        self.held = True
-
-    def disconnect(self) -> None:
-        self.connected = False
-
-    def stall_feedback(self, age_s: float) -> None:
-        self.last_feedback_s = float(self.clock()) - float(age_s)
 
 
 class LibpytianjiAdapter(TianjiBackend):
@@ -384,17 +197,6 @@ def resample_poses(poses: np.ndarray, speed_scale: float) -> np.ndarray:
         out[:, tcp.start + 3 : tcp.start + 6] = slerp_matrices[:, :, 0]
         out[:, tcp.start + 6 : tcp.start + 9] = slerp_matrices[:, :, 1]
     return out
-
-
-def vector20_from_state(state: TianjiState, grippers: tuple[float, float] = (1.0, 1.0)) -> np.ndarray:
-    return np.concatenate(
-        (
-            matrix_to_pose9(state.left_tcp),
-            [grippers[0]],
-            matrix_to_pose9(state.right_tcp),
-            [grippers[1]],
-        )
-    )
 
 
 class GentoReplay:
@@ -538,7 +340,6 @@ class GentoReplay:
                     if remaining > 0.0:
                         sleep_cb(remaining)
                 now = float(self.clock())
-                # Preserve explicit stall_feedback() in MockTianjiBackend; otherwise poll live state.
                 raw_last_fb = getattr(self.backend, "last_feedback_s", None)
                 if raw_last_fb is not None and (now - float(raw_last_fb)) > self.gates.config.watchdog_timeout_s:
                     last_feedback = float(raw_last_fb)

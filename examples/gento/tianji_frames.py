@@ -47,11 +47,17 @@ FORBIDDEN_MIRROR_XZ = np.diag([1.0, -1.0, 1.0])
 
 MAIN_CARTESIAN_DELTA_MASK = np.array([True] * 9 + [False] + [True] * 9 + [False])
 
-RelativeContract = Literal["main_cartesian_delta", "relpose_body_se3", "rebase_world_relrot"]
+RelativeContract = Literal[
+    "main_cartesian_delta",
+    "relpose_body_se3",
+    "rebase_world_relrot",
+    "n0vtla_world_relrot",
+]
 RELATIVE_CONTRACTS: tuple[RelativeContract, ...] = (
     "main_cartesian_delta",
     "relpose_body_se3",
     "rebase_world_relrot",
+    "n0vtla_world_relrot",
 )
 
 
@@ -131,6 +137,15 @@ def yaw_from_head_pose9(
     )
 
 
+def mirrored_v1_to_same_axes_29d(vectors: np.ndarray) -> np.ndarray:
+    """Match A800 ``convert_umi.py:9``: negate ``left_tcp.r4..r6`` (cols 6:9) once."""
+    arr = np.asarray(vectors, dtype=np.float64).copy()
+    if arr.shape[-1] < HAND_DIM:
+        raise ValueError(f"Expected >= {HAND_DIM}D vector, got {arr.shape}")
+    arr[..., 6:9] *= -1.0
+    return arr
+
+
 @dataclass(frozen=True)
 class GentoCalib:
     """Field-calibrated Gento geometry in gravity-aligned torso World frame ``W``."""
@@ -139,6 +154,19 @@ class GentoCalib:
     tool_kine: dict[str, tuple[float, ...]]
     T_W_headcam: np.ndarray
     body_lock: dict[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for side in ("left", "right"):
+            if side not in self.T_W_base:
+                raise KeyError(f"GentoCalib.T_W_base missing {side!r}")
+            mat = np.asarray(self.T_W_base[side], dtype=np.float64)
+            if mat.shape != (4, 4) or not np.all(np.isfinite(mat)):
+                raise ValueError(f"GentoCalib.T_W_base[{side!r}] must be finite 4x4")
+            if side not in self.tool_kine or len(self.tool_kine[side]) != 6:
+                raise ValueError(f"GentoCalib.tool_kine[{side!r}] must have 6 values (mm, deg)")
+        hc = np.asarray(self.T_W_headcam, dtype=np.float64)
+        if hc.shape != (4, 4) or not np.all(np.isfinite(hc)):
+            raise ValueError("GentoCalib.T_W_headcam must be finite 4x4")
 
 
 def sdk_to_world(side: Literal["left", "right"], T_sdk: np.ndarray, calib: GentoCalib) -> np.ndarray:
@@ -153,9 +181,35 @@ def world_to_sdk(side: Literal["left", "right"], T_world: np.ndarray, calib: Gen
     return inv_base @ np.asarray(T_world, dtype=np.float64)
 
 
-def head0_from_camera(T_W_headcam: np.ndarray) -> tuple[np.ndarray, float]:
+def head0_from_camera(
+    T_W_headcam: np.ndarray,
+    *,
+    max_elevation_deg: float | None = DEFAULT_MAX_HEADING_ELEVATION_DEG,
+) -> tuple[np.ndarray, float]:
     hc = np.asarray(T_W_headcam, dtype=np.float64)
-    return hc[:3, 3].copy(), heading(hc[:3, :3], max_elevation_deg=DEFAULT_MAX_HEADING_ELEVATION_DEG)
+    if hc.shape != (4, 4) or not np.all(np.isfinite(hc)):
+        raise ValueError("T_W_headcam must be finite 4x4")
+    return hc[:3, 3].copy(), float(heading(hc[:3, :3], max_elevation_deg=max_elevation_deg))
+
+
+def world_to_head0(T_W: np.ndarray, h0: np.ndarray, psi0: float) -> np.ndarray:
+    """World frame ``W`` -> pure-yaw Head-0 frame ``E``: ``p_E = Rz(psi0)^T(p_W - h0)``, ``R_E = Rz(psi0)^T R_W``."""
+    pose = np.asarray(T_W, dtype=np.float64)
+    rz_t = rot_z(float(psi0)).T
+    out = np.eye(4, dtype=np.float64)
+    out[:3, 3] = rz_t @ (pose[:3, 3] - np.asarray(h0, dtype=np.float64))
+    out[:3, :3] = rz_t @ pose[:3, :3]
+    return out
+
+
+def head0_to_world(T_E: np.ndarray, h0: np.ndarray, psi0: float) -> np.ndarray:
+    """Pure-yaw Head-0 frame ``E`` -> World frame ``W`` (exact inverse of ``world_to_head0``)."""
+    pose = np.asarray(T_E, dtype=np.float64)
+    rz = rot_z(float(psi0))
+    out = np.eye(4, dtype=np.float64)
+    out[:3, 3] = rz @ pose[:3, 3] + np.asarray(h0, dtype=np.float64)
+    out[:3, :3] = rz @ pose[:3, :3]
+    return out
 
 
 def as_homogeneous(pose: np.ndarray) -> np.ndarray:
@@ -378,6 +432,15 @@ def matrix_to_tool_kine(matrix: np.ndarray) -> np.ndarray:
     )
 
 
+def pose9_meters_to_millimeters(pose9: np.ndarray) -> np.ndarray:
+    """Gento millimetre exit: scale translation once. Rotation columns unchanged."""
+    pose9 = np.asarray(pose9, dtype=np.float64).copy()
+    if pose9.shape[-1] != 9:
+        raise ValueError(f"Expected last dimension 9, got {pose9.shape}")
+    pose9[..., :3] *= 1000.0
+    return pose9
+
+
 def pink_pose_from_pose9_metres(pose9: np.ndarray) -> np.ndarray:
     """Business poses stay in metres. Do not multiply by 1000 before PinkPose."""
     return matrix_to_pink_pose(pose9_to_matrix(pose9))
@@ -451,6 +514,18 @@ def _relative_pose9_world(reference: np.ndarray, target: np.ndarray) -> np.ndarr
     return np.concatenate((position, relative[..., :, 0], relative[..., :, 1]), axis=-1)
 
 
+def _compose_pose9_world(reference: np.ndarray, relative: np.ndarray) -> np.ndarray:
+    ref_m = pose9_to_matrix(np.asarray(reference, dtype=np.float64))
+    rel_m = pose9_to_matrix(np.asarray(relative, dtype=np.float64))
+    position = ref_m[..., :3, 3] + rel_m[..., :3, 3]
+    absolute = rel_m[..., :3, :3] @ ref_m[..., :3, :3]
+    matrix = np.zeros_like(ref_m)
+    matrix[..., :3, :3] = absolute
+    matrix[..., :3, 3] = position
+    matrix[..., 3, 3] = 1.0
+    return matrix_to_pose9(matrix)
+
+
 def _pose_slices_for_dim(dim: int) -> tuple[slice, ...]:
     if dim == HAND_DIM:
         return (LEFT_TCP, RIGHT_TCP)
@@ -469,6 +544,17 @@ def main_cartesian_delta(state: np.ndarray, action: np.ndarray) -> np.ndarray:
         - np.asarray(state, dtype=np.float64)[..., MAIN_CARTESIAN_DELTA_MASK]
     )
     return delta
+
+
+def main_cartesian_absolute(state: np.ndarray, delta: np.ndarray) -> np.ndarray:
+    state = require_main_rebased_dim(state, name="state")
+    delta = require_main_rebased_dim(delta, name="actions")
+    absolute = np.array(delta, dtype=np.float64, copy=True)
+    absolute[..., MAIN_CARTESIAN_DELTA_MASK] = (
+        np.asarray(delta, dtype=np.float64)[..., MAIN_CARTESIAN_DELTA_MASK]
+        + np.asarray(state, dtype=np.float64)[..., MAIN_CARTESIAN_DELTA_MASK]
+    )
+    return absolute
 
 
 def relpose_body_se3(state: np.ndarray, action: np.ndarray) -> np.ndarray:
@@ -506,6 +592,20 @@ def rebase_world_relrot(state: np.ndarray, action: np.ndarray) -> np.ndarray:
     return out
 
 
+def n0vtla_world_relrot(state: np.ndarray, action: np.ndarray) -> np.ndarray:
+    """A800 N0-VTLA ``xtac_umi_g1_29d`` world / Head-0 left multiply ``R_a @ R_s.T``."""
+    return rebase_world_relrot(state, action)
+
+
+def n0vtla_world_relrot_compose(state: np.ndarray, relative: np.ndarray) -> np.ndarray:
+    state = np.asarray(state, dtype=np.float64)
+    relative = np.asarray(relative, dtype=np.float64)
+    out = np.array(relative, dtype=np.float64, copy=True)
+    for pose in _pose_slices_for_dim(state.shape[-1]):
+        out[..., pose] = _compose_pose9_world(state[..., pose], relative[..., pose])
+    return out
+
+
 def encode_relative_action(
     contract: RelativeContract,
     state: np.ndarray,
@@ -515,7 +615,7 @@ def encode_relative_action(
         return main_cartesian_delta(state, action)
     if contract == "relpose_body_se3":
         return relpose_body_se3(state, action)
-    if contract == "rebase_world_relrot":
+    if contract in ("rebase_world_relrot", "n0vtla_world_relrot"):
         return rebase_world_relrot(state, action)
     raise ValueError(
         f"Unknown relative-action contract {contract!r}. Use one of {RELATIVE_CONTRACTS}."

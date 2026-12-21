@@ -21,7 +21,8 @@
 | **3. 身体锁死与防双主站冲突** | 原 `examples/gento/main.py` 走 ROS 2 `/tj`（`marvin_msgs`）21 维关节，启动阶段升降 2 m/s 冲向预设姿态；若与 `libpytianji` 同开会争夺 Marvin 手臂控制权 | 新增 `examples/gento/body_lock.py`：<br>• 升降/腰/头严格按 `joint_state.name` 读取（禁止按下标读）；<br>• 慢速规划（升降 `≤ 0.02 m/s`、转动 `≤ 0.10 rad/s`）；<br>• 校验到位误差（`≤ 2 mm / 0.5°`）、硬拦截活跃 ROS 手臂发布者（防双主站），落盘 JSON 收据后再移交 `libpytianji`。 |
 | **4. 旧脚本安全防护** | `examples/gento/main.py` 与 `scripts/gento_serve_policy.py` 含硬编码内网/私有路径与不存在的 `pi05_gento_finetune` 配置 | 保留旧文件以便追溯，但在两处入口顶部补加明确弃用与防误用拦截说明（推荐推理统一走官方 `scripts/serve_policy.py`）。 |
 | **5. N0-VTLA 数据适配、LeRobot v3 质检与推理客户端** | 原仓无官方 `taccap v0.1.6+` 到 `N0-VTLA (xtac_umi_g1_29d)` 的离线适配器、LeRobot v3 多集单视频切片工具及防双重复合客户端 | 新增 `examples/gento/n0_toolkit/`（含 `xense_umi_to_n0_adapter.py`、`qa_tactile_gate.py`、`gento_n0_client.py`、`gento_replay.py`、`gento_safety_gates.py`、`gento_umi_frame_bridge.py`）：<br>• 兼容官方 `xense-taccap-lerobot v0.1.6+`（`info.json` 缺 `tcp_frame_convention` 时要求 `--source-tcp-convention` 显式声明，不再误拒）；<br>• 支持 A800 `N0-VTLA` `mirrored-v1 -> same-axes`（左臂 `r4..r6` 取反一次且幂等）与真实 `tasks` 保留；<br>• 修复 LeRobot v3 多集共用单 `.mp4` 的按集 `from_timestamp` `t=0` 触觉质检与 `ffmpeg trim+concat` 切片重编码；<br>• 修复 `GSPS01...m/s` 序列号后缀解析；<br>• 客户端元数据守卫：服务端 `actions_are_absolute=True` 时硬拦截二次 `RelRotAbsoluteActions` 复合、拦截服务端/客户端双重触觉锁存、硬禁用 PyTorch 必炸的 RTC 客户端与 `--record`，补齐多集 `TactileBaselineLatch.reset()` 与 29D 虚拟 Head-0 分布门。 |
-| **6. 11 篇历史文档纠偏与归档标注** | 多篇文档停留在旧提交（`50c8196` / `bdfbd4f` / `644fa4da`），存在 6-DoF 锚点、461 mm 缩放、触觉分辨率误写（640×480 vs 实盘 400×700）、LeRobot v2.1、已删 `XtacUmiRelativeActions`、BiFlexiv 默认频率误写（20 Hz vs 实码 30 Hz）等问题 | 重写/修订：`docs/umi_retargeting/{UMI到Gento全身逆解流程.md, TacCap-LeRobot-TCP-state-action-zh.md, coordinates.md, XTac-UMI-Description.md}`、`examples/gento/README.md`、`inference.md`、`tactile-sensors.md`、`force-resultant.md`、`ftp1.md`；在 `change-readme.md` 与 `stage1-loader-changes.md` 顶部补充归档说明（保留原文）。 |
+| **6. 11 篇历史文档纠偏与归档标注** | 多篇文档停留在旧提交（`50c8196` / `bdfbd4f` / `644fa4da`），存在 6-DoF 锚点、461 mm 缩放、触觉分辨率误写（640×480 vs 实盘 400×700）、LeRobot v2.1、已删 `XtacUmiRelativeActions`、BiFlexiv 默认频率误写（20 Hz vs 实码 30 Hz）以及 4 份重叠过时的 `rtc*.md` | 重写/修订：`docs/umi_retargeting/{UMI到Gento全身逆解流程.md, TacCap-LeRobot-TCP-state-action-zh.md, coordinates.md, XTac-UMI-Description.md}`、`examples/gento/README.md`、`inference.md`、`tactile-sensors.md`、`force-resultant.md`、`ftp1.md`；将 4 份过时重叠的 `rtc*.md` 合并为唯一权威 [`docs/RTC_NOTES.md`](docs/RTC_NOTES.md)；在 `change-readme.md`、`stage1-loader-changes.md`、`diff-vs-openpi.md` 顶部补充归档说明。 |
+| **7. 单一真相源去重（P0）** | `examples/gento/` 与 `examples/gento/n0_toolkit/` 曾各自复制坐标变换、安全门与离线后端，存在后续修改漂移风险 | 将 `examples/gento/{tianji_frames.py,safety_gates.py,replay.py}` 确立为唯一真相源，`examples/gento/n0_toolkit/{gento_umi_frame_bridge.py,gento_safety_gates.py,gento_replay.py}` 收敛为薄复用/兼容层，87/87 单测全绿。 |
 
 ---
 
@@ -30,6 +31,8 @@
 1. `1208608` — 对齐天机 Gento 官方数学契约、安全门骨架、28 项单测及 11 篇文档纠偏。
 2. `fe4f777` — 修复红队审阅挑出的全部 P0：世界系 `W` 安全门、严格定时 Replay、禁用有缺陷的 `libpytianji` 内置局部系检查、新增 `body_lock.py` 与反例回归测试。
 3. `b77cf9b` — 合入 `examples/gento/n0_toolkit/`（官方 `taccap v0.1.6+` 与 `N0-VTLA` 适配器、LeRobot v3 多集切片 QA、防双重复合客户端及 56 项单测）。
+4. `4d09a67` — 新增 `CHANGES_VS_HENGDONG.md` 改造说明文档。
+5. P0 收口提交 — 单一真相源去重（`examples/gento/` 与 `n0_toolkit/` 收敛复用）、4 份过时 `rtc*.md` 合并为 `docs/RTC_NOTES.md`、`diff-vs-openpi.md` 归档标注。
 
 ---
 

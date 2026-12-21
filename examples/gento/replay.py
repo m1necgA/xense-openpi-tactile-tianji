@@ -12,6 +12,7 @@ Example::
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,9 +41,30 @@ class TianjiState:
     left_tcp: np.ndarray
     right_tcp: np.ndarray
     timestamp_s: float
+    q: np.ndarray | None = None
 
 
-class MockTianjiBackend:
+class TianjiBackend(ABC):
+    @abstractmethod
+    def connect(self) -> None: ...
+
+    @abstractmethod
+    def get_state(self) -> TianjiState: ...
+
+    @abstractmethod
+    def submit_cartesian(self, left_tcp: np.ndarray, right_tcp: np.ndarray) -> None: ...
+
+    @abstractmethod
+    def hold(self) -> None: ...
+
+    @abstractmethod
+    def estop(self) -> None: ...
+
+    @abstractmethod
+    def disconnect(self) -> None: ...
+
+
+class MockTianjiBackend(TianjiBackend):
     """Offline backend. Records commands. Never opens a robot socket."""
 
     def __init__(

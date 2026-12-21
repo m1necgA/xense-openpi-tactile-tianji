@@ -1,3 +1,5 @@
+> **Archive note (2026-12-21)**: This file is an unedited historical snapshot from 2026-12-02 against `bdfbd4f`. For the current `XenseRobotics-AI/xense-openpi@89d8298` alignment, Gento refactor, and N0-VTLA contracts, see [`CHANGES_VS_HENGDONG.md`](CHANGES_VS_HENGDONG.md) and [`docs/RTC_NOTES.md`](docs/RTC_NOTES.md).
+
 # 与上游 openpi 的差异
 
 对照日期：2026-12-02。
