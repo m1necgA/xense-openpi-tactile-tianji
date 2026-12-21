@@ -21,6 +21,7 @@ DEFAULT_MAX_STEP_M = 0.05
 DEFAULT_MAX_STEP_DEG = 15.0
 DEFAULT_TABLE_MARGIN_M = 0.03
 DEFAULT_MIN_TCP_DISTANCE_M = 0.18
+DEFAULT_MAX_TRACKING_ERROR_M = 0.020
 DEFAULT_WATCHDOG_S = 0.20
 DEFAULT_MAX_DISPLACEMENT_M = 0.35
 DEFAULT_MAX_JOINT_VELOCITY_DEG_S = 180.0
@@ -148,6 +149,7 @@ class SafetyConfig:
     max_step_m: float = DEFAULT_MAX_STEP_M
     max_step_deg: float = DEFAULT_MAX_STEP_DEG
     min_tcp_distance_m: float = DEFAULT_MIN_TCP_DISTANCE_M
+    max_tracking_error_m: float = DEFAULT_MAX_TRACKING_ERROR_M
     watchdog_timeout_s: float = DEFAULT_WATCHDOG_S
     max_displacement_m: float = DEFAULT_MAX_DISPLACEMENT_M
     max_joint_velocity_deg_s: float = DEFAULT_MAX_JOINT_VELOCITY_DEG_S
@@ -155,10 +157,14 @@ class SafetyConfig:
     enable_inter_arm_distance_check: bool = True
     enable_table_check: bool = True
     startup_interp: bool = True
+    T_world_left_base: np.ndarray = field(default_factory=lambda: np.eye(4, dtype=np.float64))
+    T_world_right_base: np.ndarray = field(default_factory=lambda: np.eye(4, dtype=np.float64))
 
     def __post_init__(self) -> None:
         self.workspace_min_m = _as_vec3(self.workspace_min_m, "workspace_min_m")
         self.workspace_max_m = _as_vec3(self.workspace_max_m, "workspace_max_m")
+        self.T_world_left_base = _as_matrix4(self.T_world_left_base, "T_world_left_base")
+        self.T_world_right_base = _as_matrix4(self.T_world_right_base, "T_world_right_base")
         if not self.enable_workspace_check:
             raise ValueError("enable_workspace_check must stay True")
         if not self.enable_inter_arm_distance_check:
@@ -340,6 +346,61 @@ class SafetyGates:
     def estop(self) -> None:
         self.estopped = True
         self.held = True
+
+    def sdk_to_world(self, side: str, pose_sdk: np.ndarray) -> np.ndarray:
+        extrinsic = self.config.T_world_left_base if side == "left" else self.config.T_world_right_base
+        return extrinsic @ _as_matrix4(pose_sdk, f"{side}_sdk")
+
+    def world_to_sdk(self, side: str, pose_world: np.ndarray) -> np.ndarray:
+        extrinsic = self.config.T_world_left_base if side == "left" else self.config.T_world_right_base
+        inv = np.eye(4, dtype=np.float64)
+        inv[:3, :3] = extrinsic[:3, :3].T
+        inv[:3, 3] = -extrinsic[:3, :3].T @ extrinsic[:3, 3]
+        return inv @ _as_matrix4(pose_world, f"{side}_world")
+
+    def check_tracking_error(
+        self,
+        measured_left_w: np.ndarray,
+        measured_right_w: np.ndarray,
+        commanded_left_w: np.ndarray,
+        commanded_right_w: np.ndarray,
+    ) -> None:
+        for name, meas, cmd in (
+            ("left", measured_left_w, commanded_left_w),
+            ("right", measured_right_w, commanded_right_w),
+        ):
+            err = float(np.linalg.norm(_as_matrix4(meas, f"meas_{name}")[:3, 3] - _as_matrix4(cmd, f"cmd_{name}")[:3, 3]))
+            if err > self.config.max_tracking_error_m + 1e-12:
+                raise SafetyGateError(
+                    "gate_tracking",
+                    f"{name} tracking error {err * 1000:.2f} mm > {self.config.max_tracking_error_m * 1000:.2f} mm",
+                )
+
+    def evaluate_command_sdk(
+        self,
+        previous_left_sdk: np.ndarray,
+        previous_right_sdk: np.ndarray,
+        next_left_sdk: np.ndarray,
+        next_right_sdk: np.ndarray,
+        last_feedback_s: float,
+        now_s: float,
+        *,
+        require_dispatch: bool = True,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        prev_l_w = self.sdk_to_world("left", previous_left_sdk)
+        prev_r_w = self.sdk_to_world("right", previous_right_sdk)
+        next_l_w = self.sdk_to_world("left", next_left_sdk)
+        next_r_w = self.sdk_to_world("right", next_right_sdk)
+        self.evaluate_command(
+            prev_l_w,
+            prev_r_w,
+            next_l_w,
+            next_r_w,
+            last_feedback_s,
+            now_s,
+            require_dispatch=require_dispatch,
+        )
+        return next_l_w, next_r_w
 
     def evaluate_command(
         self,

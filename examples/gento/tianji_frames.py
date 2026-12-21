@@ -12,6 +12,7 @@ This module does not invert a full 6-DoF headset pose, does not scale by
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
@@ -31,13 +32,15 @@ GENTO_JOINT_DIM = 21
 UMI_FINGERTIP_AXIS = 0
 ROBOT_FLANGE_TOOL_AXIS = 2
 
-# Official relpose policy_adapter.py. Both hands share this rotation.
-# Left-hand flip is already in the recording. Do not apply diag(1, -1, -1).
-UMI_AXES_IN_ROBOT = np.array(
+# Official relpose policy_adapter.py: ONLY for Flexiv Rizon4-063774 / Rizon4R-062090.
+# NEVER copy onto Gento as a generic flange transform; calibrate Gento tool_kine directly.
+FLEXIV_FORWARD04_C = np.array(
     [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
     dtype=np.float64,
 )
-MIRRORED_V1_C = UMI_AXES_IN_ROBOT
+UMI_AXES_IN_ROBOT = FLEXIV_FORWARD04_C
+MIRRORED_V1_C = FLEXIV_FORWARD04_C
+DEFAULT_MAX_HEADING_ELEVATION_DEG = 60.0
 
 FORBIDDEN_LEFT_DIAG = np.diag([1.0, -1.0, -1.0])
 FORBIDDEN_MIRROR_XZ = np.diag([1.0, -1.0, 1.0])
@@ -104,15 +107,55 @@ def rot_z(angle: float) -> np.ndarray:
     return np.array([[cosine, -sine, 0.0], [sine, cosine, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
 
 
-def heading(rotation: np.ndarray) -> float:
+def heading(rotation: np.ndarray, *, max_elevation_deg: float | None = None) -> float:
     """Yaw of the frame's +X axis about world Z: ``atan2(R[1, 0], R[0, 0])``."""
     rotation = np.asarray(rotation, dtype=np.float64)
+    if max_elevation_deg is not None:
+        elev_deg = float(np.degrees(np.arcsin(np.clip(abs(rotation[..., 2, 0]), 0.0, 1.0))))
+        if elev_deg > float(max_elevation_deg):
+            raise ValueError(
+                f"heading elevation {elev_deg:.1f} deg exceeds limit {max_elevation_deg:.1f} deg"
+            )
     return float(np.arctan2(rotation[..., 1, 0], rotation[..., 0, 0]))
 
 
-def yaw_from_head_pose9(head_pose9: np.ndarray) -> float:
+def yaw_from_head_pose9(
+    head_pose9: np.ndarray,
+    *,
+    max_elevation_deg: float | None = DEFAULT_MAX_HEADING_ELEVATION_DEG,
+) -> float:
     """Episode-0 headset +X heading. Pitch and roll never enter ``Rz``."""
-    return heading(pose9_to_matrix(np.asarray(head_pose9, dtype=np.float64))[:3, :3])
+    return heading(
+        pose9_to_matrix(np.asarray(head_pose9, dtype=np.float64))[:3, :3],
+        max_elevation_deg=max_elevation_deg,
+    )
+
+
+@dataclass(frozen=True)
+class GentoCalib:
+    """Field-calibrated Gento geometry in gravity-aligned torso World frame ``W``."""
+
+    T_W_base: dict[str, np.ndarray]
+    tool_kine: dict[str, tuple[float, ...]]
+    T_W_headcam: np.ndarray
+    body_lock: dict[str, float] = field(default_factory=dict)
+
+
+def sdk_to_world(side: Literal["left", "right"], T_sdk: np.ndarray, calib: GentoCalib) -> np.ndarray:
+    return np.asarray(calib.T_W_base[side], dtype=np.float64) @ np.asarray(T_sdk, dtype=np.float64)
+
+
+def world_to_sdk(side: Literal["left", "right"], T_world: np.ndarray, calib: GentoCalib) -> np.ndarray:
+    base = np.asarray(calib.T_W_base[side], dtype=np.float64)
+    inv_base = np.eye(4, dtype=np.float64)
+    inv_base[:3, :3] = base[:3, :3].T
+    inv_base[:3, 3] = -base[:3, :3].T @ base[:3, 3]
+    return inv_base @ np.asarray(T_world, dtype=np.float64)
+
+
+def head0_from_camera(T_W_headcam: np.ndarray) -> tuple[np.ndarray, float]:
+    hc = np.asarray(T_W_headcam, dtype=np.float64)
+    return hc[:3, 3].copy(), heading(hc[:3, :3], max_elevation_deg=DEFAULT_MAX_HEADING_ELEVATION_DEG)
 
 
 def as_homogeneous(pose: np.ndarray) -> np.ndarray:

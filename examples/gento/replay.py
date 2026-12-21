@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
+import time
 from typing import Any, Callable
 
 import numpy as np
@@ -99,11 +100,17 @@ class MockTianjiBackend:
 
 
 class LibpytianjiAdapter:
-    """Official libpytianji boundary. Hardware connect is refused in this tree."""
+    """Official libpytianji boundary. Hardware connect is refused in this tree.
+
+    Opus Section 4 P0: libpytianji's built-in inter-arm/workspace checks compare arm-local
+    SDK translations directly. Keep both disabled and run all safety gates in World frame W.
+    """
 
     def __init__(self, recipe: dict[str, Any], *, allow_hardware: bool = False) -> None:
         self.recipe = recipe
         self.allow_hardware = bool(allow_hardware)
+        self.libpytianji_enable_inter_arm_distance_check = False
+        self.libpytianji_enable_workspace_check = False
 
     def connect(self) -> None:
         raise RuntimeError(
@@ -179,17 +186,26 @@ class TianjiReplay:
         gates: SafetyGates,
         agent: TianjiReplayAgent | None = None,
         clock: Callable[[], float] | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
+        fps: float = 30.0,
     ) -> None:
         self.backend = backend
         self.gates = gates
         self.agent = agent or TianjiReplayAgent(gates)
-        self.clock = clock or (lambda: 0.0)
+        self.clock = clock or time.monotonic
+        self.sleep_fn = (time.sleep if clock is None else None) if sleep_fn is None else sleep_fn
+        self.fps = float(fps)
 
-    def run(self, episode: np.ndarray) -> dict[str, Any]:
+    def run(self, episode: np.ndarray, *, fps: float | None = None, paced: bool = True) -> dict[str, Any]:
+        rate_hz = float(self.fps if fps is None else fps)
+        period_s = 1.0 / rate_hz
         self.backend.connect()
         try:
             state = self.backend.get_state()
-            plan = self.agent.build_plan(episode, state.left_tcp, state.right_tcp)
+            home_left_w = self.gates.sdk_to_world("left", state.left_tcp)
+            home_right_w = self.gates.sdk_to_world("right", state.right_tcp)
+            plan = self.agent.build_plan(episode, home_left_w, home_right_w)
+            dispatch_times_s: list[float] = []
             if not self.gates.config.can_dispatch:
                 return {
                     "dry_run": True,
@@ -197,41 +213,59 @@ class TianjiReplay:
                     "submitted": 0,
                     "yaw_rad": plan.yaw_rad,
                     "home": plan.home20,
+                    "dispatch_times_s": dispatch_times_s,
                 }
             submitted = 0
-            previous_left = state.left_tcp
-            previous_right = state.right_tcp
-            home_left = state.left_tcp
-            home_right = state.right_tcp
-            for row in plan.frames20:
+            previous_left_w = home_left_w
+            previous_right_w = home_right_w
+            loop_start_s = float(self.clock())
+            for idx, row in enumerate(plan.frames20):
+                if paced and idx > 0 and self.sleep_fn is not None:
+                    remaining = (loop_start_s + idx * period_s) - float(self.clock())
+                    if remaining > 0.0:
+                        self.sleep_fn(remaining)
                 now = float(self.clock())
-                left = pose9_to_matrix(row[LEFT_TCP])
-                right = pose9_to_matrix(row[RIGHT_TCP])
-                last_feedback = getattr(self.backend, "last_feedback_s", now)
+                raw_last_fb = getattr(self.backend, "last_feedback_s", None)
+                if raw_last_fb is not None and (now - float(raw_last_fb)) > self.gates.config.watchdog_timeout_s:
+                    last_feedback = float(raw_last_fb)
+                    meas_l_w, meas_r_w = previous_left_w, previous_right_w
+                else:
+                    live = self.backend.get_state()
+                    last_feedback = float(live.timestamp_s)
+                    meas_l_w = self.gates.sdk_to_world("left", live.left_tcp)
+                    meas_r_w = self.gates.sdk_to_world("right", live.right_tcp)
+                left_w = pose9_to_matrix(row[LEFT_TCP])
+                right_w = pose9_to_matrix(row[RIGHT_TCP])
                 try:
-                    self.gates.check_displacement_from_home(home_left, home_right, left, right)
+                    self.gates.check_displacement_from_home(home_left_w, home_right_w, left_w, right_w)
                     self.gates.evaluate_command(
-                        previous_left,
-                        previous_right,
-                        left,
-                        right,
+                        previous_left_w,
+                        previous_right_w,
+                        left_w,
+                        right_w,
                         last_feedback,
                         now,
                         require_dispatch=True,
                     )
+                    self.gates.check_tracking_error(meas_l_w, meas_r_w, previous_left_w, previous_right_w)
                 except SafetyGateError:
-                    self.gates.hold_safe_pose(previous_left, previous_right)
+                    self.gates.hold_safe_pose(previous_left_w, previous_right_w)
                     self.backend.hold()
                     raise
-                self.backend.submit_cartesian(left, right)
+                self.backend.submit_cartesian(
+                    self.gates.world_to_sdk("left", left_w),
+                    self.gates.world_to_sdk("right", right_w),
+                )
+                dispatch_times_s.append(float(self.clock()))
                 submitted += 1
-                previous_left, previous_right = left, right
+                previous_left_w, previous_right_w = left_w, right_w
             return {
                 "dry_run": False,
                 "plan": plan.frames20,
                 "submitted": submitted,
                 "yaw_rad": plan.yaw_rad,
                 "home": plan.home20,
+                "dispatch_times_s": dispatch_times_s,
             }
         finally:
             self.backend.disconnect()
