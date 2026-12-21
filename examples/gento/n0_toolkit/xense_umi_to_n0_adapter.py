@@ -518,6 +518,13 @@ def convert_dataset(
 
     raw_data = _read_parquets(src / "data").sort_values(["episode_index", "frame_index"]).reset_index(drop=True)
     source_episodes_df = qa.load_episodes_table(src)
+    # Both the link and ffmpeg paths consume one source file per camera.
+    if source_episodes_df is not None:
+        for key in video_map:
+            for field in ("chunk_index", "file_index"):
+                column = f"videos/{key}/{field}"
+                if column in source_episodes_df and not source_episodes_df[column].eq(0).fillna(False).all():
+                    raise AdapterError(f"unsupported split video or missing index: {column}")
     source_tasks = _load_source_tasks(src)
     fps = float(info.get("fps", 30))
 

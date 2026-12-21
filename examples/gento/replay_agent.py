@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from safety_gates import SafetyGateError, SafetyGates
+from task_geometry import RetargetConfig
 from tianji_frames import (
     HEAD_POSE,
     LEFT_TCP,
@@ -119,6 +120,8 @@ class ReplayPlan:
     frames20: np.ndarray
     yaw_rad: float
     home20: np.ndarray
+    coupling_mode: str = "independent"
+    calibration_status: str = "uncalibrated"
 
 
 class TianjiReplayAgent:
@@ -132,7 +135,9 @@ class TianjiReplayAgent:
         max_step_deg: float = 30.0,
         max_yaw_spread_deg: float = 15.0,
         max_displacement_m: float | None = None,
+        task: RetargetConfig | None = None,
     ) -> None:
+        self.task = task
         self.gates = gates
         self.yaw_rad = yaw_rad
         self.speed_scale = gates.config.speed_scale if speed_scale is None else float(speed_scale)
@@ -155,10 +160,11 @@ class TianjiReplayAgent:
         scale: float = 1.0,
         yaw_from_head: bool = True,
     ) -> ReplayPlan:
+        self._plan = None
         reject_full_head_inverse(use_head_inverse)
         reject_hand_distance_scale(scale)
         episode = np.asarray(episode, dtype=np.float64)
-        if episode.ndim != 2 or episode.shape[-1] not in SOURCE_DIMS:
+        if episode.ndim != 2 or not len(episode) or episode.shape[-1] not in SOURCE_DIMS:
             raise ValueError(f"episode must be [T, 20|29|41], got {episode.shape}")
         if not np.all(np.isfinite(episode)):
             raise SafetyGateError("gate5", "episode contains NaN/Inf")
@@ -166,7 +172,11 @@ class TianjiReplayAgent:
         left_home_m = left_home if np.asarray(left_home).shape == (4, 4) else pose9_to_matrix(left_home)
         right_home_m = right_home if np.asarray(right_home).shape == (4, 4) else pose9_to_matrix(right_home)
 
-        if self.yaw_rad is not None:
+        if self.task is not None:
+            if self.gates.config.can_dispatch or self.yaw_rad is not None:
+                raise ValueError("object transform requires dry run and owns the full rotation")
+            yaw = 0.0
+        elif self.yaw_rad is not None:
             yaw = float(self.yaw_rad)
         elif yaw_from_head and episode.shape[-1] >= 29:
             yaw = yaw_from_head_pose9(episode[0, HEAD_POSE])
@@ -197,10 +207,15 @@ class TianjiReplayAgent:
             "right": pose9_to_matrix(episode[0, RIGHT_TCP]),
         }
         homes = {"left": left_home_m, "right": right_home_m}
-        rebased = rebase_vectors(episode, anchors, homes, yaw)
+        if self.task is None:
+            rebased = rebase_vectors(episode, anchors, homes, yaw)
+        else:
+            rebased = self.task.map_source(episode, left_home_m, right_home_m)
         used_yaw = float(yaw)
 
         resampled = resample_poses(rebased, self.speed_scale)
+        if self.task is not None:
+            self.task.constrain(rebased, resampled)
         home20 = np.concatenate(
             (
                 matrix_to_pose9(left_home_m),
@@ -209,14 +224,22 @@ class TianjiReplayAgent:
                 [float(episode[0, 19])],
             )
         )
+        previous = (left_home_m, right_home_m)
         for row in resampled:
             left = pose9_to_matrix(row[LEFT_TCP])
             right = pose9_to_matrix(row[RIGHT_TCP])
+            if self.task is not None:
+                self.gates.check_step(*previous, left, right)
+                previous = (left, right)
             self.gates.check_workspace(left, right)
             self.gates.check_inter_arm(left, right)
             self.gates.check_displacement_from_home(left_home_m, right_home_m, left, right)
 
-        self._plan = ReplayPlan(frames20=resampled, yaw_rad=float(used_yaw), home20=home20)
+        self._plan = ReplayPlan(
+            frames20=resampled, yaw_rad=float(used_yaw), home20=home20,
+            coupling_mode=self.task.coupling_mode if self.task else "independent",
+            calibration_status=self.gates.config.calibration_status,
+        )
         self._index = 0
         return self._plan
 

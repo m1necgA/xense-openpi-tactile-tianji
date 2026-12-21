@@ -96,24 +96,20 @@ def find_video_path(
 ) -> Path | None:
     chunk_str = f"chunk-{int(chunk_index):03d}"
     file_str = f"file-{int(file_index):03d}.mp4"
-    candidates = [
-        root / "videos" / video_key / chunk_str / file_str,
-        root / "videos" / chunk_str / video_key / file_str,
-        root / "videos" / video_key / file_str,
-        root / "videos" / video_key / "chunk-000" / "file-000.mp4",
-        root / "videos" / "chunk-000" / video_key / "file-000.mp4",
-        root / "videos" / video_key / "file-000.mp4",
-    ]
-    for path in candidates:
-        if path.is_file():
-            return path
-    matches = sorted((root / "videos").rglob("*.mp4")) if (root / "videos").exists() else []
-    for path in matches:
-        if video_key in path.parts or video_key in path.name:
-            return path
-    npy = root / "videos" / video_key / "frames.npy"
-    if npy.is_file():
-        return npy
+    # Never substitute another file or chunk for a missing segment.
+    base = root / "videos"
+    dirs = [base / video_key / chunk_str, base / chunk_str / video_key]
+    if chunk_index == 0:
+        dirs.append(base / video_key)
+    for name in (file_str, f"file-{int(file_index):03d}.npy"):
+        for directory in dirs:
+            path = directory / name
+            if path.is_file():
+                return path
+    if chunk_index == file_index == 0:
+        frames = base / video_key / "frames.npy"
+        if frames.is_file():
+            return frames
     return None
 
 
@@ -273,7 +269,7 @@ def tactile_keys_for_info(info: dict[str, Any]) -> tuple[str, ...]:
     mapped = tuple(key for key in N0_TACTILE_KEYS if key in features)
     if mapped:
         return mapped
-    return tuple(key for key in features if "tactile" in key)
+    return ()  # Derived marker_move overlays are not tactile baseline images.
 
 
 def _finite_report(values: np.ndarray) -> dict[str, Any]:
@@ -346,6 +342,8 @@ def run_qa(
     t0_diff_mean: float = DEFAULT_T0_DIFF_MEAN,
     t0_diff_std: float = DEFAULT_T0_DIFF_STD,
 ) -> dict[str, Any]:
+    if not 0 <= min_tracker_confidence <= 1:
+        raise ValueError("min_tracker_confidence must be in [0, 1]")
     root = Path(root)
     info, data = load_dataset_tables(root)
     episodes_df = load_episodes_table(root)
@@ -375,19 +373,24 @@ def run_qa(
             confidence = _stack_vectors(data.loc[rows, "observation.tracker_confidence"])
             conf_finite = _finite_report(confidence)
             conf_min = float(np.min(confidence)) if confidence.size else float("nan")
+            unreported = bool(confidence.size and np.all(confidence == -1))
             conf_ok = bool(conf_finite["ok"] and conf_min >= min_tracker_confidence)
             checks["tracker_confidence"] = {
                 "present": True,
                 "ok": conf_ok,
+                "status": "unreported_minus_one" if unreported else ("valid" if conf_ok else "invalid"),
                 "min": conf_min,
                 "threshold": min_tracker_confidence,
                 **{k: conf_finite[k] for k in ("nan_count", "inf_count")},
             }
-            if not conf_ok:
+            if unreported:
+                reasons.append("tracker confidence unreported (all -1)")
+            elif not conf_ok:
                 reasons.append("tracker confidence below threshold or non-finite")
         else:
             checks["tracker_confidence"] = {
                 "present": False,
+                "status": "absent",
                 "ok": True,
                 "note": "column absent; jump gate still applied",
             }
@@ -484,6 +487,10 @@ def run_qa(
             "t0_frames": T0_FRAME_COUNT,
         },
         "tracker_confidence_present": has_confidence,
+        "unreported_tracker_episode_indices": [
+            item["episode_index"] for item in episodes
+            if item["checks"]["tracker_confidence"]["status"] == "unreported_minus_one"
+        ],
         "tactile_keys": list(tactile_keys),
         "episodes": episodes,
         "failed_episode_indices": [item["episode_index"] for item in episodes if not item["passed"]],

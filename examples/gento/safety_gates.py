@@ -14,6 +14,8 @@ from typing import Any, Mapping
 import numpy as np
 import yaml
 
+from tianji_frames import arm_base, to_base, transform
+
 DEFAULT_DRY_RUN = True
 DEFAULT_EXECUTE = False
 DEFAULT_SPEED_SCALE = 0.25
@@ -180,7 +182,11 @@ class SafetyConfig:
     T_world_left_base: np.ndarray = field(default_factory=lambda: np.eye(4, dtype=np.float64))
     T_world_right_base: np.ndarray = field(default_factory=lambda: np.eye(4, dtype=np.float64))
 
+    calibration_status: str = "uncalibrated"
+
     def __post_init__(self) -> None:
+        if self.calibration_status not in ("uncalibrated", "simulated"):
+            raise ValueError("field calibration requires a verified measurement receipt")
         self.dry_run = _require_strict_bool(self.dry_run, "dry_run")
         self.execute = _require_strict_bool(self.execute, "execute")
         self.enable_workspace_check = _require_strict_bool(
@@ -210,8 +216,8 @@ class SafetyConfig:
         self.workspace_max_m = require_finite(_as_vec3(self.workspace_max_m, "workspace_max_m"), "workspace_max_m")
         if np.any(self.workspace_min_m >= self.workspace_max_m):
             raise ValueError("workspace_min_m must be strictly less than workspace_max_m on every axis")
-        self.T_world_left_base = _as_matrix4(self.T_world_left_base, "T_world_left_base")
-        self.T_world_right_base = _as_matrix4(self.T_world_right_base, "T_world_right_base")
+        self.T_world_left_base = transform(self.T_world_left_base)
+        self.T_world_right_base = transform(self.T_world_right_base)
         if not self.enable_workspace_check:
             raise ValueError("enable_workspace_check must stay True")
         if not self.enable_inter_arm_distance_check:
@@ -444,15 +450,12 @@ class SafetyGates:
         self.held = True
 
     def sdk_to_world(self, side: str, pose_sdk: np.ndarray) -> np.ndarray:
-        extrinsic = self.config.T_world_left_base if side == "left" else self.config.T_world_right_base
-        return extrinsic @ _as_matrix4(pose_sdk, f"{side}_sdk")
+        extrinsic = arm_base(side, self.config.T_world_left_base, self.config.T_world_right_base)
+        return transform(extrinsic) @ transform(_as_matrix4(pose_sdk, f"{side}_sdk"))
 
     def world_to_sdk(self, side: str, pose_world: np.ndarray) -> np.ndarray:
-        extrinsic = self.config.T_world_left_base if side == "left" else self.config.T_world_right_base
-        inv = np.eye(4, dtype=np.float64)
-        inv[:3, :3] = extrinsic[:3, :3].T
-        inv[:3, 3] = -extrinsic[:3, :3].T @ extrinsic[:3, 3]
-        return inv @ _as_matrix4(pose_world, f"{side}_world")
+        extrinsic = arm_base(side, self.config.T_world_left_base, self.config.T_world_right_base)
+        return to_base(extrinsic, pose_world)
 
     def check_tracking_error(
         self,

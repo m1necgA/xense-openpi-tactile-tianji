@@ -396,3 +396,42 @@ def test_qa_cli_writes_pass_rate(tmp_path: Path) -> None:
     dirty_report = json.loads(dirty_out.read_text())
     assert dirty_code == 2
     assert dirty_report["pass_rate"] == 0.0
+
+
+def test_unreported_tracker_is_distinct_but_still_rejected(tmp_path: Path) -> None:
+    src = write_synthetic_dataset(tmp_path / "tracker", n_episodes=2)
+    path = src / "data/chunk-000/file-000.parquet"
+    data = pd.read_parquet(path)
+    data["observation.tracker_confidence"] = [[-1., -1.]] * N_FRAMES + [[-1., 0.9]] * N_FRAMES
+    data.to_parquet(path, index=False)
+    report = qa.run_qa(src)
+    assert report["unreported_tracker_episode_indices"] == [0]
+    assert report["failed_episode_indices"] == [0, 1]
+    assert report["episodes"][1]["checks"]["tracker_confidence"]["status"] == "invalid"
+    with pytest.raises(ValueError, match="min_tracker_confidence"):
+        qa.run_qa(src, min_tracker_confidence=-1)
+
+
+def test_no_video_substitution_or_overlay(tmp_path: Path) -> None:
+    key = qa.SOURCE_TACTILE_KEYS[0]
+    assert not qa.tactile_keys_for_info({"features": {"observation.tactile.left.marker_move": {}}})
+    directory = tmp_path / "videos" / key / "chunk-000"
+    directory.mkdir(parents=True)
+    (directory / "file-000.mp4").touch()
+    assert qa.find_video_path(tmp_path, key, file_index=1) is None
+    assert qa.find_video_path(tmp_path, key, chunk_index=1) is None
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_split_input_rejected_before_overwrite(tmp_path: Path, dry_run: bool) -> None:
+    src = write_synthetic_dataset(tmp_path / "split", n_episodes=2)
+    path = src / "meta/episodes/chunk-000/file-000.parquet"
+    episodes = pd.read_parquet(path)
+    episodes[f"videos/{SOURCE_VIDEO_KEYS[0]}/file_index"] = [0, 1]
+    episodes.to_parquet(path, index=False)
+    dst = tmp_path / "out"
+    dst.mkdir()
+    (dst / "existing").touch()
+    with pytest.raises(adapter.AdapterError, match="split video"):
+        adapter.convert_dataset(src, dst, head_camera="head_right", dry_run=dry_run, overwrite=True)
+    assert (dst / "existing").is_file()

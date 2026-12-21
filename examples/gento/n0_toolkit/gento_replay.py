@@ -26,8 +26,11 @@ from replay import (  # noqa: E402,F401
     TianjiState,
     vector20_from_state,
 )
+from replay_agent import TianjiReplayAgent
+from task_geometry import RetargetConfig
 from safety_gates import load_yaml  # noqa: E402
 from tianji_frames import (  # noqa: E402,F401
+    arm_base, to_base, transform,
     HAND_DIM,
     LEFT_TCP,
     RIGHT_TCP,
@@ -48,7 +51,7 @@ def _matrix_from_yaml(value: Any, name: str) -> np.ndarray:
     matrix = np.asarray(value, dtype=np.float64)
     if matrix.shape != (4, 4):
         raise ValueError(f"{name} must be 4x4 row-major metres, got {matrix.shape}")
-    return matrix
+    return transform(matrix)
 
 
 class GentoUmiFrameBridge:
@@ -133,15 +136,12 @@ class LibpytianjiAdapter(TianjiBackend):
         return self.config[key]
 
     def world_from_base(self, side: str, base_pose: np.ndarray) -> np.ndarray:
-        extrinsic = self.T_world_left_base if side == "left" else self.T_world_right_base
-        return extrinsic @ np.asarray(base_pose, dtype=np.float64)
+        extrinsic = arm_base(side, self.T_world_left_base, self.T_world_right_base)
+        return transform(extrinsic) @ transform(base_pose)
 
     def base_from_world(self, side: str, world_pose: np.ndarray) -> np.ndarray:
-        extrinsic = self.T_world_left_base if side == "left" else self.T_world_right_base
-        inv = np.eye(4, dtype=np.float64)
-        inv[:3, :3] = extrinsic[:3, :3].T
-        inv[:3, 3] = -extrinsic[:3, :3].T @ extrinsic[:3, 3]
-        return inv @ np.asarray(world_pose, dtype=np.float64)
+        extrinsic = arm_base(side, self.T_world_left_base, self.T_world_right_base)
+        return to_base(extrinsic, world_pose)
 
     def to_pink_pose(self, matrix_m: np.ndarray) -> np.ndarray:
         return matrix_to_pink_pose(matrix_m)
@@ -208,7 +208,9 @@ class GentoReplay:
         clock: Callable[[], float] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
         fps: float = 30.0,
+        task: RetargetConfig | None = None,
     ) -> None:
+        self.task = task
         self.backend = backend
         self.gates = gates
         self.bridge = bridge or GentoUmiFrameBridge()
@@ -236,6 +238,12 @@ class GentoReplay:
             raise ValueError(f"episode must be [T, >=20], got {episode.shape}")
         if home.shape[0] < HAND_DIM:
             raise ValueError(f"home must be 20D, got {home.shape}")
+        if self.task is not None:
+            if yaw_rad != 0 or head_pose0 is not None:
+                raise ValueError("object transform owns the full rotation")
+            return TianjiReplayAgent(self.gates, task=self.task).build_plan(
+                episode[:, :20], home[LEFT_TCP], home[RIGHT_TCP]
+            ).frames20
         yaw = float(yaw_rad)
         if head_pose0 is not None:
             yaw = self.bridge.yaw_from_head_pose9(head_pose0)
@@ -297,6 +305,8 @@ class GentoReplay:
             raise ValueError(f"fps must be positive, got {rate_hz}")
         period_s = 1.0 / rate_hz
 
+        if self.task is not None and (self.gates.config.can_dispatch or not isinstance(self.backend, MockTianjiBackend)):
+            raise ValueError("coupled replay requires the offline mock dry run")
         self.backend.connect()
         try:
             state = self.backend.get_state()
@@ -318,6 +328,8 @@ class GentoReplay:
                 return {
                     "dry_run": True,
                     "plan": plan,
+                    "coupling_mode": self.task.coupling_mode if self.task else "independent",
+                    "calibration_status": self.gates.config.calibration_status,
                     "submitted": 0,
                     "home": home20,
                     "dispatch_times_s": dispatch_times_s,

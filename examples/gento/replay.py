@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from task_geometry import RetargetConfig
 from body_lock import BodyLockError, BodyLockReceipt, verify_body_lock_receipt
 from replay_agent import TianjiReplayAgent
 from safety_gates import SafetyConfig, SafetyGateError, SafetyGates, load_yaml
@@ -293,6 +294,8 @@ class TianjiReplay:
     ) -> dict[str, Any]:
         rate_hz = float(self.fps if fps is None else fps)
         period_s = 1.0 / rate_hz
+        if self.agent.task is not None and (self.gates.config.can_dispatch or not isinstance(self.backend, MockTianjiBackend)):
+            raise ValueError("coupled replay requires the offline mock dry run")
         self.backend.connect()
         try:
             state = self.backend.get_state()
@@ -306,6 +309,8 @@ class TianjiReplay:
                     "plan": plan.frames20,
                     "submitted": 0,
                     "yaw_rad": plan.yaw_rad,
+                    "coupling_mode": plan.coupling_mode,
+                    "calibration_status": plan.calibration_status,
                     "home": plan.home20,
                     "dispatch_times_s": dispatch_times_s,
                 }
@@ -411,7 +416,15 @@ def run_from_yaml(
     merged = merge_config(run_cfg, recipe_cfg)
     gates = SafetyGates(SafetyConfig.from_mapping(merged))
     backend = MockTianjiBackend()
-    agent = TianjiReplayAgent(gates, yaw_rad=yaw_rad)
+    mode = merged.get("coupling_mode", "independent")
+    task = None
+    if mode != "independent":
+        task = RetargetConfig(coupling_mode=mode, **merged.get("task_geometry", {}))
+        if episode is None:
+            raise ValueError("coupled replay requires an explicit episode")
+    elif "task_geometry" in merged:
+        raise ValueError("task geometry requires an explicit coupled mode")
+    agent = TianjiReplayAgent(gates, yaw_rad=yaw_rad, task=task)
     replay = TianjiReplay(backend, gates, agent=agent)
     if episode is None:
         episode = synthetic_episode(backend.left_tcp, backend.right_tcp)

@@ -5,6 +5,8 @@
 
 schema: tianji_marvin_template_v1
 robot_recipe: tianji-marvin.template
+calibration_status: uncalibrated
+coupling_mode: independent
 simulate: true
 dry_run: true
 execute: false

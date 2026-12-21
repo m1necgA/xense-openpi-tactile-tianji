@@ -22,3 +22,14 @@ pytest -q examples/gento/tests
 pytest -q examples/gento/n0_toolkit
 python3 examples/gento/replay.py --run examples/gento/runs/dry-run.yaml
 ```
+
+### TacVerse QA and conversion limits
+
+An absent tracker column skips only the confidence check. An episode with all
+values equal to -1 is listed in `unreported_tracker_episode_indices` and
+remains rejected. Mixed negative and measured values also fail. Only the
+recognized source and N0 tactile camera keys qualify for the baseline check.
+
+QA looks up the requested video chunk and file exactly. For split streams,
+provide file-local timestamps. The converter supports one shared video per
+camera (chunk 0, file 0) and rejects split inputs before replacing output.

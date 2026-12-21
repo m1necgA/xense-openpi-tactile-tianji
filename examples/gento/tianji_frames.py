@@ -61,6 +61,28 @@ RELATIVE_CONTRACTS: tuple[RelativeContract, ...] = (
 )
 
 
+def transform(value):
+    matrix = np.asarray(value, dtype=float)
+    if matrix.shape != (4, 4) or not np.isfinite(matrix).all():
+        raise ValueError("expected finite 4x4 transform")
+    rotation = matrix[:3, :3]
+    if (not np.allclose(matrix[3], [0, 0, 0, 1], atol=1e-8, rtol=0)
+            or not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-6, rtol=0)
+            or np.linalg.det(rotation) < 0):
+        raise ValueError("expected proper SE(3) transform")
+    return matrix
+
+
+def arm_base(side, left, right):
+    if side not in ("left", "right"):
+        raise ValueError("arm side must be left or right")
+    return left if side == "left" else right
+
+
+def to_base(base, world):
+    return np.linalg.inv(transform(base)) @ transform(world)
+
+
 def pose9_to_matrix(pose: np.ndarray) -> np.ndarray:
     """``[x, y, z, r1..r6]`` -> 4x4. First two COLUMNS, Gram-Schmidt, ``b3 = b1 × b2``."""
     pose = np.asarray(pose)
@@ -159,26 +181,20 @@ class GentoCalib:
         for side in ("left", "right"):
             if side not in self.T_W_base:
                 raise KeyError(f"GentoCalib.T_W_base missing {side!r}")
-            mat = np.asarray(self.T_W_base[side], dtype=np.float64)
-            if mat.shape != (4, 4) or not np.all(np.isfinite(mat)):
-                raise ValueError(f"GentoCalib.T_W_base[{side!r}] must be finite 4x4")
+            transform(self.T_W_base[side])
             if side not in self.tool_kine or len(self.tool_kine[side]) != 6:
                 raise ValueError(f"GentoCalib.tool_kine[{side!r}] must have 6 values (mm, deg)")
-        hc = np.asarray(self.T_W_headcam, dtype=np.float64)
-        if hc.shape != (4, 4) or not np.all(np.isfinite(hc)):
-            raise ValueError("GentoCalib.T_W_headcam must be finite 4x4")
+            if not np.isfinite(self.tool_kine[side]).all():
+                raise ValueError("non-finite tool geometry")
+        transform(self.T_W_headcam)
 
 
 def sdk_to_world(side: Literal["left", "right"], T_sdk: np.ndarray, calib: GentoCalib) -> np.ndarray:
-    return np.asarray(calib.T_W_base[side], dtype=np.float64) @ np.asarray(T_sdk, dtype=np.float64)
+    return transform(calib.T_W_base[side]) @ transform(T_sdk)
 
 
 def world_to_sdk(side: Literal["left", "right"], T_world: np.ndarray, calib: GentoCalib) -> np.ndarray:
-    base = np.asarray(calib.T_W_base[side], dtype=np.float64)
-    inv_base = np.eye(4, dtype=np.float64)
-    inv_base[:3, :3] = base[:3, :3].T
-    inv_base[:3, 3] = -base[:3, :3].T @ base[:3, 3]
-    return inv_base @ np.asarray(T_world, dtype=np.float64)
+    return to_base(calib.T_W_base[side], T_world)
 
 
 def head0_from_camera(
@@ -362,7 +378,7 @@ def matrix_to_pink_pose(matrix: np.ndarray) -> np.ndarray:
         raise ValueError(f"PinkPose source must be 4x4, got {pose.shape}")
     if not np.all(np.isfinite(pose)):
         raise ValueError("PinkPose contains NaN/Inf")
-    return pose.reshape(16).copy()
+    return transform(pose).reshape(16).copy()
 
 
 def pink_pose_to_matrix(pink_pose: np.ndarray) -> np.ndarray:
@@ -371,7 +387,7 @@ def pink_pose_to_matrix(pink_pose: np.ndarray) -> np.ndarray:
         raise ValueError(f"PinkPose must have 16 values, got {values.shape}")
     if not np.all(np.isfinite(values)):
         raise ValueError("PinkPose contains NaN/Inf")
-    return values.reshape(4, 4).copy()
+    return transform(values.reshape(4, 4)).copy()
 
 
 def _rx(angle: float) -> np.ndarray:
