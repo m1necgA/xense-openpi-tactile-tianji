@@ -1,0 +1,63 @@
+# Gento TacCap 离线模板。未完成现场标定前只允许 dry-run / Mock。
+# PinkPose: 米、行主序 4x4。PinkToolKine: 法兰系毫米 + 度。
+# 禁止 Hengdong 461mm 缩放，禁止 inv(T_head0)。
+
+schema: gento_taccap_v1
+dry_run: true
+execute: false
+speed_scale: 0.25
+
+units:
+  pink_pose_translation: m
+  pink_pose_rotation: rad
+  pink_pose_layout: row_major_4x4
+  tool_kine_translation: mm
+  tool_kine_rpy: deg
+
+robot_ip: 127.0.0.1
+simulate: true
+planner_hz: 300
+io_hz: 1000
+
+# 行主序 4x4，平移单位米。现场必须用官方 FK 与尺测核对后再改。
+T_world_left_base:
+  - [1.0, 0.0, 0.0, 0.0]
+  - [0.0, 1.0, 0.0, 0.0]
+  - [0.0, 0.0, 1.0, 0.0]
+  - [0.0, 0.0, 0.0, 1.0]
+T_world_right_base:
+  - [1.0, 0.0, 0.0, 0.0]
+  - [0.0, 1.0, 0.0, 0.0]
+  - [0.0, 0.0, 1.0, 0.0]
+  - [0.0, 0.0, 0.0, 1.0]
+
+# [x_mm, y_mm, z_mm, A_deg, B_deg, C_deg]，R = Rz(C)*Ry(B)*Rx(A)
+left_tool_kine: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+right_tool_kine: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+workspace_min_m: [-0.80, -0.80, 0.015]
+workspace_max_m: [0.80, 0.80, 1.20]
+table_z_m: 0.00
+table_margin_m: 0.015
+min_tcp_distance_m: 0.18
+max_step_m: 0.015
+max_step_deg: 8.0
+watchdog_timeout_s: 0.150
+startup_interp: true
+
+action_horizon: 50
+execute_k: 8
+chunk_blend_steps: 4
+runtime_hz: 30.0
+
+tactile_height: 8
+tactile_width: 8
+tactile_keys:
+  - observation.image.left_wrist_left_tactile
+  - observation.image.left_wrist_right_tactile
+  - observation.image.right_wrist_left_tactile
+  - observation.image.right_wrist_right_tactile
+
+notes: >
+  默认 dry_run=true 且 execute=false。真机下发必须同时 dry_run=false 与 execute=true。
+  本工具包测试只走 Mock，不连接 robot_ip。
