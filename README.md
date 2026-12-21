@@ -1,3 +1,22 @@
+# Gento × Xense XTac-UMI × N0-VTLA (Offline Integration Branch)
+
+> **STATUS: SIMULATION / OFFLINE ONLY — REAL HARDWARE NO-GO**
+> 本分支（`feat/align-xense-official-gento`）保持官方 `XenseRobotics-AI/xense-openpi@89d8298` 核心训练框架（`src/`、`packages/`）零改动，聚焦于 **Tianji Gento 双臂 TCP 笛卡尔 Retarget、安全门离线 Replay、IK 可达性诊断与 N0-VTLA 协议适配**。
+> Primary execution route: `XTac-UMI TCP → Gento World TCP → world_to_sdk → submit_cartesian` (IK is offline validation only).
+
+| 文档 / 入口 | 说明 / Description |
+|---|---|
+| [`docs/gento/00_PROJECT_STATUS.md`](docs/gento/00_PROJECT_STATUS.md) | 项目总状态、7 级证据就绪度矩阵与全部文档导航 |
+| [`docs/gento/04_RETARGET.md`](docs/gento/04_RETARGET.md) | **TCP 笛卡尔 Retarget 数学公式、源码链接与双臂搬运数值示例** |
+| [`docs/gento/05_IK_AND_REACHABILITY.md`](docs/gento/05_IK_AND_REACHABILITY.md) | Pink C++ 与厂商 SDK 连续 IK 首次失败归因及消融对比 |
+| [`docs/gento/07_N0_VTLA_INTEGRATION.md`](docs/gento/07_N0_VTLA_INTEGRATION.md) | N0-VTLA 29D `RelRot`、Fail-Closed 客户端与 PyTorch 禁用 RTC 契约 |
+| [`docs/gento/08_EXPERIMENT_RESULTS.md`](docs/gento/08_EXPERIMENT_RESULTS.md) | 严格分母隔离的离线实验汇总（[4090A](docs/gento/results/4090a_offline_ik_summary.json) / [4090B](docs/gento/results/4090b_offline_audit_summary.json) / Mac 310-ep） |
+| [`docs/gento/11_ROADMAP.md`](docs/gento/11_ROADMAP.md) | 下一阶段 P0–P3 路线图（现场标定、`BD67` 耦合限位、TOPP-RA V2） |
+| [`CHANGES_VS_HENGDONG.md`](CHANGES_VS_HENGDONG.md) | 原 Hengdong vs Xense 官方 vs 本分支改造全对照 |
+| [`examples/gento/README.md`](examples/gento/README.md) | 离线干跑、QA、Retarget 与关节审计入口 |
+
+---
+
 # openpi - Xense Robotics Fork
 
 > **Note:** This is a fork of [Physical Intelligence's openpi repository](https://github.com/Physical-Intelligence/openpi), adapted and extended for **Xense Robotics platforms** (BiARX5, BiFlexiv and XTac-UMI dual-arm robots).

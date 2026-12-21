@@ -1,21 +1,38 @@
-# Gento / 天机
+# Gento × Xense XTac-UMI Offline Replay, Retargeting & Safety Framework
 
-旧入口已冻结，不能当真机启动命令。
+> **STATUS: SIMULATION / OFFLINE ONLY — REAL HARDWARE NO-GO**
+> 统一工程文档与实测进展已迁至 **[`docs/gento/00_PROJECT_STATUS.md`](../../docs/gento/00_PROJECT_STATUS.md)**；主执行路线严格锁定为 **`XTac-UMI TCP → Gento World TCP → world_to_sdk → submit_cartesian`**（IK 仅用于离线可达性与连续性审计）。
 
-- `examples/gento/main.py`：ROS 2 `/tj` 21 维关节客户端。默认会发控制指令，不走官方 `libpytianji`，没有 dry-run、NaN 拦截、工作空间、桌面、双臂间距和看门狗。文件保留，启动即退出。
-- `scripts/gento_serve_policy.py`：私有服务脚本。默认配置名 `pi05_gento_finetune` 和默认 checkpoint 路径在本仓不存在。文件保留，启动即退出。
-
-当前可跑的是离线 Replay，默认 `dry_run=true`、`speed_scale=0.25`：
+## Quick Start (Offline Only)
 
 ```bash
-python examples/gento/replay.py --run examples/gento/runs/dry-run.yaml
-python examples/gento/replay.py --run examples/gento/runs/replay.yaml
+# 1. Run full unit & adversarial contract suite
+pytest -q examples/gento/tests examples/gento/n0_toolkit
+
+# 2. Offline dry-run (always submitted=0, execute=false)
+python3 examples/gento/replay.py --run examples/gento/runs/dry-run.yaml
+
+# 3. Audit exported long-form joints.csv
+PYTHONPATH=examples/gento python3 examples/gento/audit_joints.py <joints.csv>
 ```
 
-数学与单位在 `tianji_frames.py`：官方 rot6d 前两列 + Gram-Schmidt；`mirrored-v1` 常量 `C` 双手共用；纯 yaw `Rz(-yaw0)` 加每只手第 0 帧锚点，平移 1:1 米。`PinkPose` 是米制行主序 4×4。`PinkToolKine` 的毫米和度只在这一处换算。
+## Module Layout
 
-五道硬安全门在 `safety_gates.py`，并由 `recipes/tianji-marvin.template.yaml` 强制打开：dry-run、速度/步长、工作空间 AABB 与桌面高度、双臂间距 ≥ 0.18 m、看门狗 / NaN / estop。模板里的单位阵外参和全零关节不是现场标定，未标定前只允许 dry-run / Mock。
+| Path | Role | Evidence Tier |
+|---|---|---|
+| [`tianji_frames.py`](tianji_frames.py) | Official `rot6d`, `mirrored-v1`, pure-yaw rebase, `PinkPose`/`PinkToolKine`, strict `transform()` | `unit_test` |
+| [`safety_gates.py`](safety_gates.py) | World-frame AABB, table, inter-arm, joint step/vel, watchdog, strict bool gates | `unit_test` |
+| [`replay_agent.py`](replay_agent.py) & [`replay.py`](replay.py) | 1:1 pure-yaw replay planner, SLERP resampling, LeRobot v3 loader, `MockTianjiBackend` | `unit_test` + `offline_real_data` |
+| [`body_lock.py`](body_lock.py) | Name-based slow body lock & dual-master ROS publisher blocker | `unit_test` |
+| [`task_geometry.py`](task_geometry.py) | `shared_rigid`, `object_frame`, `contact_constraint` checks | `unit_test` |
+| [`audit_retarget.py`](audit_retarget.py) & [`audit_joints.py`](audit_joints.py) | Standalone 29D retarget gate scanner & non-cross-failure joint anomaly auditor | `offline_real_data` + `sim_cpp` |
+| [`n0_toolkit/`](n0_toolkit/README.md) | N0-VTLA 29D adapter, `qa_tactile_gate.py` (`ALL_NEG1`), fail-closed `GentoN0Client` (no RTC) | `unit_test` + `offline_real_data` |
+| [`experimental/`](experimental/README.md) | Offline Pink C++ / tolerance / crossed-seed diagnostic harnesses (optional Pinocchio binding) | `sim_cpp` |
 
-本目录现在吃的是 rebase 后的 20D TCP（每侧 9 位姿 + 1 夹爪），不是旧客户端的 21 维关节，也不能把未 rebase 的 29D 直接当关节下发。仓库里还没有 Gento / 天机训练配置，官方 `scripts/serve_policy.py` 目前没有可加载的 Gento checkpoint 合同。
+## Documentation Portal
 
-观测/动作合同、启动步骤以本页和 `docs/umi_retargeting/UMI到Gento全身逆解流程.md` 为准。`change-readme.md` 是 2026-12-02 的施工单，已经过期。
+- [00 · Project Status & Readiness Matrix](../../docs/gento/00_PROJECT_STATUS.md)
+- [04 · TCP Cartesian Retargeting Math & Worked Example](../../docs/gento/04_RETARGET.md)
+- [05 · Continuous IK & Reachability Analysis](../../docs/gento/05_IK_AND_REACHABILITY.md)
+- [08 · Sanitized Experiment Results (Mac / 4090A / 4090B)](../../docs/gento/08_EXPERIMENT_RESULTS.md)
+- [11 · V2 Roadmap (Calibration, `BD67`, TOPP-RA)](../../docs/gento/11_ROADMAP.md)
