@@ -1,0 +1,124 @@
+{
+  "evidence_tier": "offline_real_data_and_static_vendor_sdk_sanitized",
+  "real_hardware_permission": "NO-GO",
+  "tacverse_36ep_recheck": {
+    "total_episodes": 36,
+    "classification_counts": {
+      "ALL_NEG1": 36
+    },
+    "structural_and_tactile_ok_count": 36,
+    "strict_qa_pass_count": 0,
+    "tasks": [
+      {
+        "task": "taccap-g1-assemble-burger",
+        "n_episodes": 2,
+        "classification": [
+          "ALL_NEG1"
+        ],
+        "structural_ok": 2,
+        "strict_qa_pass": 0
+      },
+      {
+        "task": "taccap-g1-collect-playing-cards",
+        "n_episodes": 10,
+        "classification": [
+          "ALL_NEG1"
+        ],
+        "structural_ok": 10,
+        "strict_qa_pass": 0
+      },
+      {
+        "task": "taccap-g1-pepper",
+        "n_episodes": 10,
+        "classification": [
+          "ALL_NEG1"
+        ],
+        "structural_ok": 10,
+        "strict_qa_pass": 0
+      },
+      {
+        "task": "taccap-g1-remove-battery-cover",
+        "n_episodes": 4,
+        "classification": [
+          "ALL_NEG1"
+        ],
+        "structural_ok": 4,
+        "strict_qa_pass": 0
+      },
+      {
+        "task": "taccap-g1-slice-cucumber",
+        "n_episodes": 10,
+        "classification": [
+          "ALL_NEG1"
+        ],
+        "structural_ok": 10,
+        "strict_qa_pass": 0
+      }
+    ]
+  },
+  "vendor_sdk_00040701_static": {
+    "libMarvinSDK_linked_by_libGentoSDKPY": false,
+    "FxRobot_h_present_under_00040701": false,
+    "supports_closed_loop_sim_without_controller_or_FXPlatform": false,
+    "ldd_dependencies": [
+      "libm.so.6",
+      "libc.so.6",
+      "ld-linux-x86-64.so.2"
+    ]
+  },
+  "head_coord_convention": {
+    "mac_public_block_to_box": {
+      "n_episodes": 11,
+      "collection_stack": null,
+      "X_col0_elev_range_deg": [
+        68.22,
+        79.76
+      ],
+      "Z_col2_elev_range_deg": [
+        10.05,
+        21.44
+      ],
+      "axis_interpretation": "+Z_col2 forward (+X_world), +X_col0 downward (-Z_world)"
+    },
+    "mac_local_taccap_collector": [
+      {
+        "label": "local_flip_1722_261214",
+        "n_episodes": 25,
+        "collection_stack": "taccap-collector",
+        "X_col0_elev_range_deg": [
+          0.05,
+          7.1
+        ],
+        "Z_col2_elev_range_deg": [
+          81.68,
+          89.66
+        ]
+      },
+      {
+        "label": "local_flip_1042_261214",
+        "n_episodes": 53,
+        "collection_stack": "taccap-collector",
+        "X_col0_elev_range_deg": [
+          0.14,
+          33.47
+        ],
+        "Z_col2_elev_range_deg": [
+          56.47,
+          89.69
+        ]
+      }
+    ],
+    "xtac_umi_g1_19_tasks": {
+      "n_tasks": 19,
+      "X_elev_min_max_across_tasks": [
+        0.01,
+        89.78
+      ],
+      "Z_elev_min_max_across_tasks": [
+        0.0,
+        87.26
+      ],
+      "tasks_exceeding_60deg_X_elev_count": 19
+    }
+  }
+}
