@@ -1,0 +1,55 @@
+# 基于原 Hengdong 仓库的改造说明（对齐 Xense 官方与 N0-VTLA）
+
+本分支 `feat/align-xense-official-gento` 基于 `HengdongTech/xense-openpi-tactile-tianji@8c287ec` 构建。
+
+- **未改动任何官方核心代码**：`src/` 与 `packages/` 与官方 `XenseRobotics-AI/xense-openpi@89d8298` 逐字节一致。
+- **全部以 Xense 官方最新 5 仓为唯一真相源**：
+  - `XenseRobotics-AI/xense-openpi`（`main@89d8298` 含 PR #29、`feat/xtac-umi-relative-pose@a83b79d`）
+  - `XenseRobotics-AI/libpytianji`（`main@16cd626`）
+  - `XenseRobotics-AI/xense-taccap-lerobot`（`main@28b1070`，含 v0.1.6 `rot90` 视触觉旋转修复）
+  - `XenseRobotics-AI/lerobot-xense`（`main@4b33cc4`，`xensesdk 2.3.3`）
+- **真机状态**：`SIMULATION / OFFLINE ONLY — REAL HARDWARE NO-GO`（完成第 5 节现场标定与 `libpytianji` `simulate=True` 仿真门前禁止上真机）。
+
+---
+
+## 一、核心改造总览（原 Hengdong 问题 → 本次改造）
+
+| 模块 | 原 Hengdong 仓库（`8c287ec`）问题 | 本次改造内容与文件落点 |
+|---|---|---|
+| **1. 坐标系与 UMI→Gento 数学映射** | `UMI到Gento全身逆解流程.md` 使用 6-DoF `inv(T_head0) @ T_hand`（起手低头 30° 会把重力面拧斜 30°）与 `461 mm / 起点手距` 比例缩放（起手 0.30 m 放大 1.54×）；未区分 Flexiv 专属矩阵 `C` 与 Gento 工具轴；混用录制 TCP 指尖 `+X` 与 URDF `+Z` | 新增 `examples/gento/tianji_frames.py`：<br>• 严格按官方按列 rot6d + Gram-Schmidt；<br>• 官方 1:1 米制每手第 0 帧锚定 rebase + 纯水平偏航 $R_z(-\psi_0)$（加 60° 仰角保护）；<br>• 显式拒绝 6-DoF 头求逆与距离缩放；<br>• 明确 `FLEXIV_FORWARD04_C` 仅属 Flexiv forward-04，新增 `GentoCalib`（`T_W_base` / `tool_kine` / `T_W_headcam`）与 `sdk_to_world` / `world_to_sdk` / `head0_from_camera`；<br>• 严格隔离 `PinkPose`（米、4×4 行主序）与 `PinkToolKine`（毫米 + 度）。 |
+| **2. 世界系安全门与定时 Replay** | 原仓缺少 `examples/gento/replay.py`；原 `examples/gento/main.py` 默认直接驱动真机、单步 0.12 rad @ 200 Hz ≈ 24 rad/s（官方 7.6 倍）、无 NaN/限位门、夹爪缺测填 0（闭合）；官方 `libpytianji` 内置 `interArmDistanceSafe` 直接在各自臂局部 SDK 系比较平移（物理上无意义） | 新增 `examples/gento/safety_gates.py`、`replay_agent.py`、`replay.py`、`recipes/tianji-marvin.template.yaml`、`runs/{dry-run,replay}.yaml`：<br>• 默认 `dry_run=true`、`execute=false`、`speed_scale=0.25`；<br>• 所有安全门（桌面 `z ≥ table_z + 0.03 m`、AABB、双臂间距 `≥ 0.18 m`、20 mm 跟踪误差、NaN/Inf、看门狗）统一迁至**躯干重力世界系 `W`**，并强制关闭 `libpytianji` 内置局部系双臂/工作空间检查；<br>• 按 `1/fps` 严格定时节拍下发 + SLERP 姿态重采样 + 每拍 `get_state()` 实时校验；<br>• `LibpytianjiAdapter` 默认拒绝真机连接。 |
+| **3. 身体锁死与防双主站冲突** | 原 `examples/gento/main.py` 走 ROS 2 `/tj`（`marvin_msgs`）21 维关节，启动阶段升降 2 m/s 冲向预设姿态；若与 `libpytianji` 同开会争夺 Marvin 手臂控制权 | 新增 `examples/gento/body_lock.py`：<br>• 升降/腰/头严格按 `joint_state.name` 读取（禁止按下标读）；<br>• 慢速规划（升降 `≤ 0.02 m/s`、转动 `≤ 0.10 rad/s`）；<br>• 校验到位误差（`≤ 2 mm / 0.5°`）、硬拦截活跃 ROS 手臂发布者（防双主站），落盘 JSON 收据后再移交 `libpytianji`。 |
+| **4. 旧脚本安全防护** | `examples/gento/main.py` 与 `scripts/gento_serve_policy.py` 含硬编码内网/私有路径与不存在的 `pi05_gento_finetune` 配置 | 保留旧文件以便追溯，但在两处入口顶部补加明确弃用与防误用拦截说明（推荐推理统一走官方 `scripts/serve_policy.py`）。 |
+| **5. N0-VTLA 数据适配、LeRobot v3 质检与推理客户端** | 原仓无官方 `taccap v0.1.6+` 到 `N0-VTLA (xtac_umi_g1_29d)` 的离线适配器、LeRobot v3 多集单视频切片工具及防双重复合客户端 | 新增 `examples/gento/n0_toolkit/`（含 `xense_umi_to_n0_adapter.py`、`qa_tactile_gate.py`、`gento_n0_client.py`、`gento_replay.py`、`gento_safety_gates.py`、`gento_umi_frame_bridge.py`）：<br>• 兼容官方 `xense-taccap-lerobot v0.1.6+`（`info.json` 缺 `tcp_frame_convention` 时要求 `--source-tcp-convention` 显式声明，不再误拒）；<br>• 支持 A800 `N0-VTLA` `mirrored-v1 -> same-axes`（左臂 `r4..r6` 取反一次且幂等）与真实 `tasks` 保留；<br>• 修复 LeRobot v3 多集共用单 `.mp4` 的按集 `from_timestamp` `t=0` 触觉质检与 `ffmpeg trim+concat` 切片重编码；<br>• 修复 `GSPS01...m/s` 序列号后缀解析；<br>• 客户端元数据守卫：服务端 `actions_are_absolute=True` 时硬拦截二次 `RelRotAbsoluteActions` 复合、拦截服务端/客户端双重触觉锁存、硬禁用 PyTorch 必炸的 RTC 客户端与 `--record`，补齐多集 `TactileBaselineLatch.reset()` 与 29D 虚拟 Head-0 分布门。 |
+| **6. 11 篇历史文档纠偏与归档标注** | 多篇文档停留在旧提交（`50c8196` / `bdfbd4f` / `644fa4da`），存在 6-DoF 锚点、461 mm 缩放、触觉分辨率误写（640×480 vs 实盘 400×700）、LeRobot v2.1、已删 `XtacUmiRelativeActions`、BiFlexiv 默认频率误写（20 Hz vs 实码 30 Hz）等问题 | 重写/修订：`docs/umi_retargeting/{UMI到Gento全身逆解流程.md, TacCap-LeRobot-TCP-state-action-zh.md, coordinates.md, XTac-UMI-Description.md}`、`examples/gento/README.md`、`inference.md`、`tactile-sensors.md`、`force-resultant.md`、`ftp1.md`；在 `change-readme.md` 与 `stage1-loader-changes.md` 顶部补充归档说明（保留原文）。 |
+
+---
+
+## 二、提交记录（相对 `origin/main@8c287ec`）
+
+1. `1208608` — 对齐天机 Gento 官方数学契约、安全门骨架、28 项单测及 11 篇文档纠偏。
+2. `fe4f777` — 修复红队审阅挑出的全部 P0：世界系 `W` 安全门、严格定时 Replay、禁用有缺陷的 `libpytianji` 内置局部系检查、新增 `body_lock.py` 与反例回归测试。
+3. `b77cf9b` — 合入 `examples/gento/n0_toolkit/`（官方 `taccap v0.1.6+` 与 `N0-VTLA` 适配器、LeRobot v3 多集切片 QA、防双重复合客户端及 56 项单测）。
+
+---
+
+## 三、离线验证结果（证据层级：`unit_test` + `offline_ffmpeg`）
+
+```bash
+pytest -q examples/gento/tests       # 31 passed
+pytest -q examples/gento/n0_toolkit  # 56 passed (含真实 ffmpeg 3-集单视频切片/重编码)
+python3 examples/gento/replay.py --run examples/gento/runs/dry-run.yaml
+# dry_run=True submitted=0 frames=17 speed_scale=0.25
+```
+
+合计 **87 / 87 项全部通过**。
+
+---
+
+## 四、上真机前必须完成的 5 项现场标定与仿真门（未完成前严格 NO-GO）
+
+1. **从夹爪 `tool_kine` 实物测量**：裁决 `XTac-UMI-Description`（主从 0.1 mm 对齐）与 `ee_transform.py`（从爪外伸 21 mm + 轴翻转）冲突，直接将 TCP 标定到从夹爪闭合指尖中心与目标 UMI 轴向。
+2. **锁定身体下的外参标定**：实测重力对齐躯干系下的 `T_W_base['left'/'right']` 与 `T_W_headcam`（替代模板中的单位阵占位值）。
+3. **双主站与重力补偿确认**：实机确认 `/tj` 是否能只锁身体不占手臂通道，以及 Marvin `ccs_m6_40.MvKDCfg` 重力补偿对应的腰俯仰锁角。
+4. **相机与触觉实物方向核验**：实测腕相机出图朝向（0° 或 180°）、4 路触觉按压手指映射、`xensesdk 2.3.3` 扫描序列号是否带 `m/s` 后缀。
+5. **仿真与开环门**：在带 `libpytianji` 的 Linux 环境跑通 `PinkIKModel` 往返与 `NativeTianjiController(simulate=True)`（hold / 0.5 s 超时 / estop / 5° 跳变门），并完成真权重离线开环推理比对。
