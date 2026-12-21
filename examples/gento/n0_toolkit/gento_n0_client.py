@@ -509,8 +509,12 @@ def _ws_accept_key(key: str) -> str:
     return base64.b64encode(digest).decode("ascii")
 
 
-def _recv_exact(conn: socket.socket, size: int) -> bytes:
+def _recv_exact(conn: socket.socket, size: int, buf: bytearray | None = None) -> bytes:
     chunks = bytearray()
+    if buf:
+        take = min(size, len(buf))
+        chunks.extend(buf[:take])
+        del buf[:take]
     while len(chunks) < size:
         piece = conn.recv(size - len(chunks))
         if not piece:
@@ -540,24 +544,24 @@ def _ws_send(conn: socket.socket, payload: bytes, *, opcode: int = 0x2, mask: bo
     conn.sendall(bytes(header) + data)
 
 
-def _ws_recv(conn: socket.socket) -> bytes:
-    header = _recv_exact(conn, 2)
+def _ws_recv(conn: socket.socket, buf: bytearray | None = None) -> bytes:
+    header = _recv_exact(conn, 2, buf)
     opcode = header[0] & 0x0F
     masked = bool(header[1] & 0x80)
     length = header[1] & 0x7F
     if length == 126:
-        length = struct.unpack("!H", _recv_exact(conn, 2))[0]
+        length = struct.unpack("!H", _recv_exact(conn, 2, buf))[0]
     elif length == 127:
-        length = struct.unpack("!Q", _recv_exact(conn, 8))[0]
-    masking_key = _recv_exact(conn, 4) if masked else b""
-    payload = _recv_exact(conn, length)
+        length = struct.unpack("!Q", _recv_exact(conn, 8, buf))[0]
+    masking_key = _recv_exact(conn, 4, buf) if masked else b""
+    payload = _recv_exact(conn, length, buf)
     if masked:
         payload = bytes(byte ^ masking_key[index % 4] for index, byte in enumerate(payload))
     if opcode == 0x8:
         raise ConnectionError("websocket close frame")
     if opcode == 0x9:
         _ws_send(conn, payload, opcode=0xA, mask=False)
-        return _ws_recv(conn)
+        return _ws_recv(conn, buf)
     if opcode not in (0x1, 0x2):
         raise RuntimeError(f"unsupported websocket opcode {opcode}")
     return payload
@@ -731,9 +735,11 @@ class WebsocketPolicyClient:
             if not piece:
                 raise ConnectionError("websocket handshake closed")
             response += piece
-        if b"101" not in response.split(b"\r\n", 1)[0]:
-            raise ConnectionError(f"websocket handshake failed: {response[:120]!r}")
-        metadata = unpackb(_ws_recv(conn))
+        head, leftover = response.split(b"\r\n\r\n", 1)
+        if b"101" not in head.split(b"\r\n", 1)[0]:
+            raise ConnectionError(f"websocket handshake failed: {head[:120]!r}")
+        self._rx_buf = bytearray(leftover)
+        metadata = unpackb(_ws_recv(conn, self._rx_buf))
         self._conn = conn
         self.metadata = dict(metadata)
         return self.metadata
@@ -743,7 +749,7 @@ class WebsocketPolicyClient:
             self.connect()
         assert self._conn is not None
         _ws_send(self._conn, packb(dict(observation)), opcode=0x2, mask=True)
-        payload = _ws_recv(self._conn)
+        payload = _ws_recv(self._conn, getattr(self, "_rx_buf", None))
         result = unpackb(payload)
         if not isinstance(result, dict) or "actions" not in result:
             raise RuntimeError(f"policy server returned unexpected payload: {type(result)}")
