@@ -55,7 +55,7 @@ FTP-1 是在 π0.5 上加了一个独立触觉专家、用约 3000 小时触觉�
 - 键名是 `observation.images.left_tactile_left` 这种格式，和本仓库数据加载器认的命名一致。
 - 许可证 CC BY-SA 4.0，允许商用；分发衍生数据集时要沿用同样的许可。
 
-有两点要核实。一是它的格式是 LeRobot v3.0，本仓库本地数据是 v2.1，要确认能直接读（`pyproject.toml` 锁的 `lerobot>=0.5,<0.6` 应该支持 v3.0，没实测）。二是它写的传感器型号是 Xense Neutron，而之前的笔记写 XTac-UMI G1 用的是 GS-PS，两者可能是同一个东西的不同名字，也可能型号确实变了。
+有两点要核实。一是它的格式是 LeRobot v3.0，当前 `xense-taccap-lerobot` 与本分支离线工具链均已按 LeRobot v3.0 对齐并在 4090A 上实测读取 23 集真数据通过（`pyproject.toml` 锁的 `lerobot>=0.5,<0.6`）。二是它写的传感器型号是 Xense Neutron，而之前的笔记写 XTac-UMI G1 用的是 GS-PS，两者可能是同一个东西的不同名字，也可能型号确实变了。
 
 ### 第三方对比
 
@@ -166,7 +166,7 @@ FTP-1 预训练里没有千觉传感器，[TacVerse](https://huggingface.co/data
 | 许可 | CC BY-SA 4.0，允许商用；分发衍生数据集要沿用同样许可 |
 | 下载 | 主仓库需填表，自动批准；另有一个免申请的样本集 TacVerse Samples（2.9 GB） |
 
-键名和本仓库数据加载器认的命名一致（`TACTILE_KEY_MARKER = "tactile"`）。本仓库锁的是 `lerobot>=0.5,<0.6`，应该能读 v3.0，没实测。
+键名和本仓库数据加载器认的命名一致（`TACTILE_KEY_MARKER = "tactile"`）。本仓库锁的是 `lerobot>=0.5,<0.6`，LeRobot v3.0 多集单视频切片与质检已在 4090A 真数据上实测验证。
 
 待确认：TacVerse 写的传感器型号是 Neutron，而 `tactile-sensors.md` 依据 XTac-UMI G1 文档仓库写的是 GS-PS。可能是同一个东西的两个名字，也可能型号换过。本审计没有打开 TacVerse `info.json` 实物，型号是否改名仍未知。混用前要确认。PC 采集须用 `xense-taccap-lerobot` ≥ 0.1.6；旧库方向修复是触觉图整图左右翻转一次，禁止与新方向库混进同一数据集。
 

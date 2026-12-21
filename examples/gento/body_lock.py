@@ -147,3 +147,49 @@ def verify_and_write_receipt(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(receipt.to_dict(), indent=2) + "\n", encoding="utf-8")
     return receipt
+
+
+def verify_body_lock_receipt(
+    receipt: BodyLockReceipt | Mapping[str, Any] | Path | str,
+) -> dict[str, Any]:
+    """Validate an existing body-lock receipt before authorizing arm dispatch."""
+    if isinstance(receipt, BodyLockReceipt):
+        data: dict[str, Any] = receipt.to_dict()
+    elif isinstance(receipt, (str, Path)):
+        path = Path(receipt)
+        if not path.is_file():
+            raise BodyLockError(f"body lock receipt not found: {path}")
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise BodyLockError(f"body lock receipt must be a JSON object: {path}")
+        data = raw
+    elif isinstance(receipt, Mapping):
+        data = dict(receipt)
+    else:
+        raise BodyLockError(f"unsupported body lock receipt type: {type(receipt).__name__}")
+
+    if not bool(data.get("ros_control_released", False)):
+        raise BodyLockError("body lock receipt reports ros_control_released != True")
+    assert_no_dual_master(data.get("active_arm_publishers") or ())
+    targets = data.get("targets")
+    measured = data.get("measured")
+    if not isinstance(targets, Mapping) or not isinstance(measured, Mapping):
+        raise BodyLockError("body lock receipt missing 'targets' or 'measured' mappings")
+    for name in BODY_JOINT_NAMES:
+        if name not in targets or name not in measured:
+            raise BodyLockError(f"body lock receipt missing joint {name!r}")
+        if not (np.isfinite(float(targets[name])) and np.isfinite(float(measured[name]))):
+            raise BodyLockError(f"body lock receipt has non-finite value for {name!r}")
+    lift_err = abs(float(measured["lift"]) - float(targets["lift"]))
+    if lift_err > MAX_LIFT_ERROR_M + 1e-12:
+        raise BodyLockError(f"body lock receipt lift error {lift_err * 1000:.2f} mm > {MAX_LIFT_ERROR_M * 1000:.2f} mm")
+    max_rot_rad = max(
+        abs(float(measured[name]) - float(targets[name]))
+        for name in BODY_JOINT_NAMES
+        if name != "lift"
+    )
+    if max_rot_rad > MAX_ROTARY_ERROR_RAD + 1e-12:
+        raise BodyLockError(
+            f"body lock receipt rotary error {np.degrees(max_rot_rad):.3f} deg > {np.degrees(MAX_ROTARY_ERROR_RAD):.3f} deg"
+        )
+    return data

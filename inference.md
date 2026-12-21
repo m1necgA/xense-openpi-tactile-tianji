@@ -1,6 +1,6 @@
 # 推理部署说明
 
-本文说明如何在真机上跑本仓库的 π₀ / π₀.₅ 策略，覆盖 BiARX5、BiFlexiv Rizon4 RT 和 Gento 三套客户端。命令和参数都取自当前代码（`scripts/serve_policy.py`、`examples/*/main.py`、`examples/*/README.md`）。
+本文说明如何部署本仓库的 π₀ / π₀.₅ 策略，覆盖 BiARX5、BiFlexiv Rizon4 RT 的推理服务端与客户端；**Gento 真机仍处于 NO-GO 状态**（旧 21 维 `examples/gento/main.py` 已冻结禁跑，当前仅允许使用 `examples/gento/replay.py` 进行离线 `dry_run=true` 与仿真验证）。命令和参数取自当前代码（`scripts/serve_policy.py`、`examples/*/README.md`）。
 
 ## 整体结构
 

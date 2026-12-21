@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from body_lock import BodyLockError, BodyLockReceipt, verify_body_lock_receipt
 from replay_agent import TianjiReplayAgent
 from safety_gates import SafetyConfig, SafetyGateError, SafetyGates, load_yaml
 from tianji_frames import (
@@ -73,7 +74,7 @@ class MockTianjiBackend(TianjiBackend):
         right_tcp: np.ndarray | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
-        self.clock = clock or (lambda: 0.0)
+        self.clock = clock or time.monotonic
         self.left_tcp = np.eye(4) if left_tcp is None else np.asarray(left_tcp, dtype=np.float64).copy()
         self.right_tcp = np.eye(4) if right_tcp is None else np.asarray(right_tcp, dtype=np.float64).copy()
         if left_tcp is None:
@@ -177,6 +178,33 @@ def merge_config(run_cfg: dict[str, Any], recipe_cfg: dict[str, Any]) -> dict[st
     return merged
 
 
+def load_lerobot_episode(dataset_dir: str | Path, episode_index: int = 0) -> np.ndarray:
+    """Load one episode's ``observation.state`` [T, 20|29|41] from a LeRobot v3 dataset."""
+    import pyarrow.parquet as pq
+
+    root = Path(dataset_dir)
+    data_dir = root / "data"
+    parquet_files = sorted(data_dir.rglob("*.parquet"))
+    if not parquet_files:
+        raise FileNotFoundError(f"no parquet files found under {data_dir}")
+    rows: list[tuple[int, np.ndarray]] = []
+    target_ep = int(episode_index)
+    for pq_path in parquet_files:
+        table = pq.read_table(pq_path, columns=["episode_index", "frame_index", "observation.state"])
+        ep_col = table["episode_index"].to_numpy()
+        mask = ep_col == target_ep
+        if not np.any(mask):
+            continue
+        frame_col = table["frame_index"].to_numpy()[mask]
+        states = np.asarray(table["observation.state"].to_pylist(), dtype=np.float64)[mask]
+        for frame_i, state in zip(frame_col.tolist(), states):
+            rows.append((int(frame_i), state))
+    if not rows:
+        raise ValueError(f"episode {target_ep} not found in {root}")
+    rows.sort(key=lambda item: item[0])
+    return np.stack([item[1] for item in rows], axis=0)
+
+
 def synthetic_episode(left_home: np.ndarray, right_home: np.ndarray, steps: int = 5, dx: float = 0.004) -> np.ndarray:
     rows = []
     for index in range(steps):
@@ -218,7 +246,15 @@ class TianjiReplay:
         self.sleep_fn = (time.sleep if clock is None else None) if sleep_fn is None else sleep_fn
         self.fps = float(fps)
 
-    def run(self, episode: np.ndarray, *, fps: float | None = None, paced: bool = True) -> dict[str, Any]:
+    def run(
+        self,
+        episode: np.ndarray,
+        *,
+        fps: float | None = None,
+        paced: bool = True,
+        body_lock_receipt: BodyLockReceipt | dict[str, Any] | str | Path | None = None,
+        require_body_lock: bool = False,
+    ) -> dict[str, Any]:
         rate_hz = float(self.fps if fps is None else fps)
         period_s = 1.0 / rate_hz
         self.backend.connect()
@@ -237,6 +273,21 @@ class TianjiReplay:
                     "home": plan.home20,
                     "dispatch_times_s": dispatch_times_s,
                 }
+            must_check_body_lock = (
+                bool(require_body_lock)
+                or (body_lock_receipt is not None)
+                or (not isinstance(self.backend, MockTianjiBackend))
+            )
+            if must_check_body_lock:
+                if body_lock_receipt is None:
+                    raise SafetyGateError(
+                        "gate1",
+                        "body_lock receipt is required before dispatching arm commands; run body_lock.py first",
+                    )
+                try:
+                    verify_body_lock_receipt(body_lock_receipt)
+                except BodyLockError as exc:
+                    raise SafetyGateError("gate1", f"body_lock verification failed: {exc}") from exc
             submitted = 0
             previous_left_w = home_left_w
             previous_right_w = home_right_w
@@ -293,7 +344,14 @@ class TianjiReplay:
             self.backend.disconnect()
 
 
-def run_from_yaml(run: str | Path, episode: np.ndarray | None = None) -> dict[str, Any]:
+def run_from_yaml(
+    run: str | Path,
+    episode: np.ndarray | None = None,
+    *,
+    yaw_rad: float | None = None,
+    body_lock_receipt: BodyLockReceipt | dict[str, Any] | str | Path | None = None,
+    require_body_lock: bool = True,
+) -> dict[str, Any]:
     run_path = resolve_run_path(run)
     run_cfg = load_yaml(run_path)
     recipe_name = run_cfg.get("robot_recipe", "tianji-marvin.template")
@@ -301,10 +359,15 @@ def run_from_yaml(run: str | Path, episode: np.ndarray | None = None) -> dict[st
     merged = merge_config(run_cfg, recipe_cfg)
     gates = SafetyGates(SafetyConfig.from_mapping(merged))
     backend = MockTianjiBackend()
-    replay = TianjiReplay(backend, gates)
+    agent = TianjiReplayAgent(gates, yaw_rad=yaw_rad)
+    replay = TianjiReplay(backend, gates, agent=agent)
     if episode is None:
         episode = synthetic_episode(backend.left_tcp, backend.right_tcp)
-    result = replay.run(episode)
+    result = replay.run(
+        episode,
+        body_lock_receipt=body_lock_receipt,
+        require_body_lock=require_body_lock,
+    )
     result["pink_left0"] = matrix_to_pink_pose(pose9_to_matrix(result["plan"][0, LEFT_TCP]))
     result["config"] = {
         "dry_run": gates.config.dry_run,
@@ -320,9 +383,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Tianji Gento replay, dry-run by default")
     parser.add_argument("--run", default=str(RUNS_DIR / "dry-run.yaml"))
     parser.add_argument("--episode-npy", default=None, help="Optional [T, 20|29|41] .npy episode")
+    parser.add_argument("--dataset-dir", default=None, help="Optional LeRobot v3 dataset directory")
+    parser.add_argument("--episode-index", type=int, default=0, help="Episode index inside --dataset-dir")
+    parser.add_argument("--yaw-rad", type=float, default=None, help="Explicit pure-yaw alignment override (rad)")
+    parser.add_argument("--body-lock-receipt", default=None, help="JSON receipt produced by body_lock.py")
     args = parser.parse_args(argv)
-    episode = None if args.episode_npy is None else np.load(args.episode_npy)
-    result = run_from_yaml(args.run, episode)
+    if args.episode_npy is not None and args.dataset_dir is not None:
+        raise SystemExit("Pass either --episode-npy or --dataset-dir, not both")
+    if args.dataset_dir is not None:
+        episode = load_lerobot_episode(args.dataset_dir, args.episode_index)
+    elif args.episode_npy is not None:
+        episode = np.load(args.episode_npy)
+    else:
+        episode = None
+    result = run_from_yaml(
+        args.run,
+        episode,
+        yaw_rad=args.yaw_rad,
+        body_lock_receipt=args.body_lock_receipt,
+    )
     print(
         f"dry_run={result['dry_run']} submitted={result['submitted']} "
         f"frames={len(result['plan'])} speed_scale={result['config']['speed_scale']}"

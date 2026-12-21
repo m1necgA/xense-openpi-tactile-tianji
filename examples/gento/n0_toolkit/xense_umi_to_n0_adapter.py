@@ -809,7 +809,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--legacy-pc-hflip", action="store_true")
     parser.add_argument("--tactile-orientation", choices=TACTILE_ORIENTATIONS, default=None)
     parser.add_argument("--source-tcp-convention", choices=VALID_TCP_CONVENTIONS, default=None)
-    parser.add_argument("--target-tcp-convention", choices=VALID_TCP_CONVENTIONS, default=SAME_AXES_CONVENTION)
+    parser.add_argument(
+        "--target-tcp-convention",
+        choices=VALID_TCP_CONVENTIONS,
+        default=TCP_CONVENTION,
+        help=(
+            "Target TCP convention (default: mirrored-v1, matching official Xense recording). "
+            "Pass 'same-axes' ONLY when explicitly targeting A800 N0-VTLA (convert_umi.py:9)."
+        ),
+    )
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--skip-qa", action="store_true")
     parser.add_argument("--keep-failed-episodes", action="store_true")

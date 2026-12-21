@@ -104,3 +104,97 @@ def test_body_lock_by_name_slow_limits_and_dual_master_rejection(tmp_path: Path)
     )
     assert receipt.ros_control_released is True
     assert receipt_file.is_file()
+
+
+def test_review_mustfix3_replay_enforces_body_lock_receipt_before_execute(tmp_path: Path) -> None:
+    """PR #1 review Must-Fix #3: execute-mode replay must verify a valid body_lock receipt."""
+    names = list(body_lock.BODY_JOINT_NAMES)
+    target = {"lift": 0.15, "waist_pitch": 0.0, "waist_yaw": 0.0, "head_yaw": 0.0, "head_pitch": 0.0}
+    receipt_path = tmp_path / "valid_body_lock.json"
+    body_lock.verify_and_write_receipt(
+        target, names, [target[n] for n in names], active_arm_publishers=[], receipt_path=receipt_path
+    )
+
+    cfg = safety_gates.SafetyConfig(dry_run=False, execute=True, speed_scale=1.0)
+    gates = safety_gates.SafetyGates(cfg)
+    backend = replay.MockTianjiBackend()
+    ep = replay.synthetic_episode(backend.left_tcp, backend.right_tcp, steps=4, dx=0.002)
+
+    # Missing receipt blocked
+    with pytest.raises(safety_gates.SafetyGateError, match="body_lock receipt is required"):
+        replay.TianjiReplay(backend, gates, fps=1000.0).run(ep, paced=False, require_body_lock=True)
+
+    # Dual-master receipt (active ROS arm publisher) blocked
+    bad_receipt = {
+        "targets": target,
+        "measured": target,
+        "active_arm_publishers": ["/tj/arm_a_cmd"],
+        "ros_control_released": True,
+    }
+    with pytest.raises(safety_gates.SafetyGateError, match="DUAL-MASTER CONFLICT"):
+        replay.TianjiReplay(backend, gates, fps=1000.0).run(
+            ep, paced=False, body_lock_receipt=bad_receipt, require_body_lock=True
+        )
+
+    # Valid receipt from body_lock.py passes cleanly
+    res = replay.TianjiReplay(backend, gates, fps=1000.0).run(
+        ep, paced=False, body_lock_receipt=receipt_path, require_body_lock=True
+    )
+    assert res["dry_run"] is False and res["submitted"] == len(res["plan"])
+
+
+def test_review_mustfix4_mock_backend_default_clock_and_lerobot_loader(tmp_path: Path) -> None:
+    """PR #1 review Must-Fix #4: default MockTianjiBackend clock matches time.monotonic
+    and replay.load_lerobot_episode loads real LeRobot v3 parquet episodes."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    # 1. Default clock must NOT fail watchdog with ~2.9e9 ms
+    cfg = safety_gates.SafetyConfig(dry_run=False, execute=True, speed_scale=1.0)
+    gates = safety_gates.SafetyGates(cfg)
+    backend = replay.MockTianjiBackend()
+    ep = replay.synthetic_episode(backend.left_tcp, backend.right_tcp, steps=4, dx=0.002)
+    res = replay.TianjiReplay(backend, gates, fps=1000.0).run(ep, paced=False)
+    assert res["submitted"] == len(res["plan"])
+
+    # 2. Load episode 1 out of a multi-episode LeRobot v3 parquet file (shuffled frame order)
+    ds_dir = tmp_path / "lerobot_v3_sample"
+    (ds_dir / "data" / "chunk-000").mkdir(parents=True)
+    ep0 = replay.synthetic_episode(backend.left_tcp, backend.right_tcp, steps=3, dx=0.002)
+    ep1 = replay.synthetic_episode(backend.left_tcp, backend.right_tcp, steps=4, dx=0.003)
+    table = pa.table(
+        {
+            "episode_index": [0, 0, 0, 1, 1, 1, 1],
+            "frame_index": [0, 1, 2, 3, 1, 0, 2],  # intentionally unsorted for ep1
+            "observation.state": [r.tolist() for r in ep0] + [ep1[3].tolist(), ep1[1].tolist(), ep1[0].tolist(), ep1[2].tolist()],
+        }
+    )
+    pq.write_table(table, ds_dir / "data" / "chunk-000" / "file-000.parquet")
+    loaded = replay.load_lerobot_episode(ds_dir, episode_index=1)
+    assert loaded.shape == ep1.shape
+    np.testing.assert_allclose(loaded, ep1, atol=1e-9)
+
+
+def test_review_shouldfix1_circular_hand_yaw_wrap_179_neg179() -> None:
+    """PR #1 review S1: +179 deg & -179 deg hands must wrap to 2 deg spread and ~180 deg mean."""
+    import replay_agent
+    import tianji_frames
+
+    def _pose(rot: np.ndarray, pos: list[float]) -> np.ndarray:
+        m = np.eye(4, dtype=np.float64)
+        m[:3, :3] = rot
+        m[:3, 3] = pos
+        return m
+
+    left = _pose(tianji_frames.rot_z(np.deg2rad(179.0)), [0.3, 0.2, 0.3])
+    right = _pose(tianji_frames.rot_z(np.deg2rad(-179.0)), [0.3, -0.2, 0.3])
+    home_l = _pose(np.eye(3), [0.3, 0.2, 0.3])
+    home_r = _pose(np.eye(3), [0.3, -0.2, 0.3])
+    yaw_rad, spread_deg = replay_agent.estimate_yaw_from_hands(
+        tianji_frames.matrix_to_pose9(left),
+        tianji_frames.matrix_to_pose9(right),
+        home_l,
+        home_r,
+    )
+    assert abs(spread_deg - 2.0) < 1e-6
+    assert abs(abs(np.degrees(yaw_rad)) - 180.0) < 1e-6

@@ -30,22 +30,41 @@ def _fingertip_heading(pose9: np.ndarray) -> float:
     return heading(pose9_to_matrix(pose9)[:3, :3])
 
 
+def _wrap_angle(angle: float) -> float:
+    return float((angle + np.pi) % (2.0 * np.pi) - np.pi)
+
+
+def _circular_mean(angle_a: float, angle_b: float) -> float:
+    return float(np.arctan2(np.sin(angle_a) + np.sin(angle_b), np.cos(angle_a) + np.cos(angle_b)))
+
+
 def estimate_yaw_from_hands(
     left_start: np.ndarray,
     right_start: np.ndarray,
     left_home: np.ndarray,
     right_home: np.ndarray,
 ) -> tuple[float, float]:
-    """Yaw that maps the two-hand start fingertip heading onto the two-arm home heading."""
-    umi = 0.5 * (
-        _fingertip_heading(left_start) + _fingertip_heading(right_start)
+    """Yaw that maps the two-hand start fingertip heading onto the two-arm home heading.
+
+    Uses circular mean and shortest wrapped angle difference so +179 deg / -179 deg
+    averages to 180 deg with 2 deg spread (not 0 deg / 358 deg).
+    """
+    left_umi = _fingertip_heading(left_start)
+    right_umi = _fingertip_heading(right_start)
+    left_home_h = heading(
+        np.asarray(left_home, dtype=np.float64)[:3, :3]
+        if np.asarray(left_home).shape == (4, 4)
+        else pose9_to_matrix(left_home)[:3, :3]
     )
-    home = 0.5 * (
-        heading(np.asarray(left_home, dtype=np.float64)[:3, :3] if np.asarray(left_home).shape == (4, 4) else pose9_to_matrix(left_home)[:3, :3])
-        + heading(np.asarray(right_home, dtype=np.float64)[:3, :3] if np.asarray(right_home).shape == (4, 4) else pose9_to_matrix(right_home)[:3, :3])
+    right_home_h = heading(
+        np.asarray(right_home, dtype=np.float64)[:3, :3]
+        if np.asarray(right_home).shape == (4, 4)
+        else pose9_to_matrix(right_home)[:3, :3]
     )
-    yaw = umi - home
-    spread = abs(_fingertip_heading(left_start) - _fingertip_heading(right_start))
+    yaw_l = _wrap_angle(left_umi - left_home_h)
+    yaw_r = _wrap_angle(right_umi - right_home_h)
+    yaw = _circular_mean(yaw_l, yaw_r)
+    spread = abs(_wrap_angle(yaw_l - yaw_r))
     return float(yaw), float(np.degrees(spread))
 
 

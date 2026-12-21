@@ -223,8 +223,14 @@ def validate_n0_server_metadata(
     rtc_enabled: bool = False,
     record_enabled: bool = False,
     client_latches_tactile: bool = True,
+    require_explicit_contract: bool = True,
 ) -> None:
-    """Enforce A800 N0-VTLA & Opus Section 1.5/3/7.A.10 serving contracts before inference."""
+    """Enforce A800 N0-VTLA & Opus Section 1.5/3/7.A.10 serving contracts before inference.
+
+    Fail-closed by default: rejects empty/incomplete server metadata missing
+    ``actions_are_absolute`` or ``tactile_baseline_owner`` unless the caller
+    explicitly opts out with ``require_explicit_contract=False``.
+    """
     if rtc_enabled:
         raise RuntimeError(
             "RTC client is forbidden on PyTorch / N0-VTLA: PyTorch sample_actions rejects execution_horizon (H3)"
@@ -239,6 +245,11 @@ def validate_n0_server_metadata(
     if horizon is not None and int(horizon) != ACTION_HORIZON:
         raise ValueError(f"expected action_horizon={ACTION_HORIZON}, server reported {horizon}")
     actions_are_absolute = metadata.get("actions_are_absolute")
+    if actions_are_absolute is None and require_explicit_contract:
+        raise ValueError(
+            "MISSING CONTRACT: server metadata omitted 'actions_are_absolute'. "
+            "Refusing to guess whether actions are absolute or RelRot delta."
+        )
     if actions_are_absolute is True and client_action_contract == ACTION_CONTRACT_RELROT:
         raise ValueError(
             "DOUBLE COMPOSITION BLOCKED: server metadata declares actions_are_absolute=True "
@@ -251,6 +262,13 @@ def validate_n0_server_metadata(
             "but client action_contract='absolute' would skip restoration."
         )
     owner = metadata.get("tactile_baseline_owner")
+    if owner is None and require_explicit_contract:
+        raise ValueError(
+            "MISSING CONTRACT: server metadata omitted 'tactile_baseline_owner' "
+            "('client' or 'server'). Refusing to risk double tactile baseline latching."
+        )
+    if owner is not None and owner not in ("client", "server"):
+        raise ValueError(f"invalid tactile_baseline_owner={owner!r}; expected 'client' or 'server'")
     if owner == "server" and client_latches_tactile:
         raise ValueError(
             "DOUBLE TACTILE LATCH BLOCKED: server owns tactile baseline (e.g. serve_zmq.py), "

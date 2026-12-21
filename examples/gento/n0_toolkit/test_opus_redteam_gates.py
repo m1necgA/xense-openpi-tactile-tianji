@@ -494,3 +494,77 @@ def test_opus_g1_gravity_preserved_under_30deg_head_pitch() -> None:
     good_start = bridge.backpack_yaw_export_pose9(bridge.matrix_to_pose9(hand_start_w), h0_p9)
     good_lift = bridge.backpack_yaw_export_pose9(bridge.matrix_to_pose9(hand_lift_w), h0_p9)
     np.testing.assert_allclose(good_lift[:3] - good_start[:3], [0.0, 0.0, 0.20], atol=1e-9)
+
+
+def test_review_mustfix1_cli_default_preserves_mirrored_v1_and_optin_same_axes(tmp_path: Path) -> None:
+    """PR #1 review Must-Fix #1: CLI default must keep mirrored-v1 (no silent left-hand flip);
+    same-axes flip happens ONLY when explicitly requested via --target-tcp-convention same-axes."""
+    import pyarrow.parquet as pq
+    from test_xense_umi_to_n0_adapter import write_synthetic_dataset
+
+    src = write_synthetic_dataset(tmp_path / "src_cli")
+    dst_default = tmp_path / "dst_default"
+    rc_default = adapter.main(
+        [
+            "--src",
+            str(src),
+            "--dst",
+            str(dst_default),
+            "--head-camera",
+            "head_right",
+            "--dry-run",
+            "--overwrite",
+            "--skip-qa",
+        ]
+    )
+    assert rc_default == 0
+    info_def = json.loads((dst_default / "meta" / "info.json").read_text(encoding="utf-8"))
+    assert info_def["tcp_frame_convention"] == "mirrored-v1"
+
+    dst_same = tmp_path / "dst_same"
+    rc_same = adapter.main(
+        [
+            "--src",
+            str(src),
+            "--dst",
+            str(dst_same),
+            "--head-camera",
+            "head_right",
+            "--target-tcp-convention",
+            "same-axes",
+            "--dry-run",
+            "--overwrite",
+            "--skip-qa",
+        ]
+    )
+    assert rc_same == 0
+    info_same = json.loads((dst_same / "meta" / "info.json").read_text(encoding="utf-8"))
+    assert info_same["tcp_frame_convention"] == "same-axes"
+
+    # Left TCP r4..r6 (cols 6:9) must be exact negatives between mirrored-v1 and same-axes; right unchanged
+    st_def = np.stack(
+        pq.read_table(dst_default / "data" / "chunk-000" / "file-000.parquet")["observation.state"].to_pylist()
+    )
+    st_same = np.stack(
+        pq.read_table(dst_same / "data" / "chunk-000" / "file-000.parquet")["observation.state"].to_pylist()
+    )
+    np.testing.assert_allclose(st_same[:, 6:9], -st_def[:, 6:9], atol=1e-6)
+    np.testing.assert_allclose(st_same[:, 10:20], st_def[:, 10:20], atol=1e-6)
+
+
+def test_review_mustfix2_missing_server_metadata_fails_closed() -> None:
+    """PR #1 review Must-Fix #2: empty or partial server metadata must be rejected by default."""
+    for contract in (n0_client.ACTION_CONTRACT_ABSOLUTE, n0_client.ACTION_CONTRACT_RELROT):
+        with pytest.raises(ValueError, match="MISSING CONTRACT"):
+            n0_client.validate_n0_server_metadata({}, client_action_contract=contract)
+    with pytest.raises(ValueError, match="MISSING CONTRACT"):
+        n0_client.validate_n0_server_metadata(
+            {"actions_are_absolute": True, "action_horizon": 50},
+            client_action_contract=n0_client.ACTION_CONTRACT_ABSOLUTE,
+        )
+    # Complete explicit metadata succeeds
+    n0_client.validate_n0_server_metadata(
+        {"actions_are_absolute": True, "tactile_baseline_owner": "client", "action_horizon": 50},
+        client_action_contract=n0_client.ACTION_CONTRACT_ABSOLUTE,
+        client_latches_tactile=True,
+    )

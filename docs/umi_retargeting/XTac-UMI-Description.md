@@ -13,7 +13,7 @@ XTac-UMI G1 夹爪的机器人描述：URDF、Xacro、MJCF、USD。可以打成 
 | `taccap_description` | 从夹爪的 ROS 包 | URDF、Xacro 宏、MJCF、USD、RViz |
 | `taccap_master_description` | 主夹爪的 ROS 包 | 左右 URDF、MuJoCo 预览、带开合动画的 USD |
 
-夹指开合 0 到 28.92°（0.5047 rad），右指主动、左指镜像。闭合指尖中心相对安装面为 `[0.036575, 0, 0.2009217]` m；带转接件再加 12 mm。主从的 EEF、指尖和相机在 0.1 mm 内对齐。
+夹指开合 0 到 28.92°（0.5047 rad），右指主动、左指镜像。按 `TACCAP_FLANGE_FRAMES-zh.md`：从夹爪（及主夹爪的“从夹爪等效系”）闭合指尖中心相对法兰安装面为 `[0.036575, 0, 0.2009217]` m（带 12 mm 转接件为 `0.2129217` m）；主夹爪 URDF 的 `base_link` 相对从夹爪等效系有 `z = -0.0115 m` 偏置，故相对主夹爪 `base_link` 的 z 为 `0.1894217` m。主从 EEF、指尖和相机在文档中标称 0.1 mm 内对齐（但与 `xense-taccap-lerobot` `ee_transform.py` 的从爪外伸 21 mm 存在冲突，上机前须实物测量裁决）。
 
 ## 用法
 
