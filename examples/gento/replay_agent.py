@@ -124,6 +124,9 @@ class ReplayPlan:
     calibration_status: str = "uncalibrated"
 
 
+RETARGET_MODES = ("gento", "xense-session", "xense-head0")
+
+
 class TianjiReplayAgent:
     def __init__(
         self,
@@ -136,7 +139,13 @@ class TianjiReplayAgent:
         max_yaw_spread_deg: float = 15.0,
         max_displacement_m: float | None = None,
         task: RetargetConfig | None = None,
+        retarget: str = "gento",
     ) -> None:
+        if retarget not in RETARGET_MODES:
+            raise ValueError(f"unknown retarget mode: {retarget}")
+        if retarget != "gento" and task is not None:
+            raise ValueError("Xense requires independent arms")
+        self.retarget = retarget
         self.task = task
         self.gates = gates
         self.yaw_rad = yaw_rad
@@ -172,14 +181,35 @@ class TianjiReplayAgent:
         left_home_m = left_home if np.asarray(left_home).shape == (4, 4) else pose9_to_matrix(left_home)
         right_home_m = right_home if np.asarray(right_home).shape == (4, 4) else pose9_to_matrix(right_home)
 
+        official = self.retarget != "gento"
+        if official:
+            if not self.gates.config.dry_run or self.gates.config.execute:
+                raise ValueError("Xense requires dry_run=true, execute=false")
+            if not yaw_from_head:
+                raise ValueError("Xense offline rebase does not use fingertip yaw")
+            if self.yaw_rad is not None and not np.isfinite(self.yaw_rad):
+                raise ValueError("yaw must be finite")
+            try:
+                from examples.xtac_umi_bi_flexiv_rizon4_rt import rebase_umi_dataset as xense
+            except ImportError as exc:
+                raise ImportError(f"Xense needs repo root on PYTHONPATH, pandas and tyro: {exc}") from exc
+
         if self.task is not None:
             if self.gates.config.can_dispatch or self.yaw_rad is not None:
                 raise ValueError("object transform requires dry run and owns the full rotation")
+            yaw = 0.0
+        elif self.retarget == "xense-head0":
+            if self.yaw_rad not in (None, 0.0):
+                raise ValueError("Head-0 already aligned, cannot apply yaw twice")
+            if episode.shape[1] >= 29 and abs(yaw_from_head_pose9(episode[0, HEAD_POSE])) > 1e-6:
+                raise ValueError("Head-0 requires zero initial head yaw")
             yaw = 0.0
         elif self.yaw_rad is not None:
             yaw = float(self.yaw_rad)
         elif yaw_from_head and episode.shape[-1] >= 29:
             yaw = yaw_from_head_pose9(episode[0, HEAD_POSE])
+        elif official:
+            yaw = 0.0  # Official 20D session has no headset.
         else:
             yaw, spread_deg = estimate_yaw_from_hands(
                 episode[0, LEFT_TCP],
@@ -207,7 +237,21 @@ class TianjiReplayAgent:
             "right": pose9_to_matrix(episode[0, RIGHT_TCP]),
         }
         homes = {"left": left_home_m, "right": right_home_m}
-        if self.task is None:
+        if official:
+            cfg = self.gates.config
+            bases = {"left": cfg.T_world_left_base, "right": cfg.T_world_right_base}
+            rotation = bases["left"][:3, :3]
+            if not np.allclose(rotation, bases["right"][:3, :3], atol=1e-9, rtol=0):
+                raise ValueError("Xense requires parallel arm World axes")
+            if not np.allclose(rotation[:, 2], [0, 0, 1], atol=1e-9, rtol=0):
+                raise ValueError("Xense requires gravity-aligned arm Worlds")
+            # Mock SDK bases represent the two arm Worlds. Home is already TCP.
+            local = {side: self.gates.world_to_sdk(side, pose) for side, pose in homes.items()}
+            rebased = xense.rebase_vectors(episode, anchors, local, yaw)
+            for side, tcp in (("left", LEFT_TCP), ("right", RIGHT_TCP)):
+                if not np.array_equal(bases[side], np.eye(4)):  # Preserve exact identity-frame traces.
+                    rebased[:, tcp] = matrix_to_pose9(bases[side] @ pose9_to_matrix(rebased[:, tcp]))
+        elif self.task is None:
             rebased = rebase_vectors(episode, anchors, homes, yaw)
         else:
             rebased = self.task.map_source(episode, left_home_m, right_home_m)
@@ -225,15 +269,22 @@ class TianjiReplayAgent:
             )
         )
         previous = (left_home_m, right_home_m)
-        for row in resampled:
-            left = pose9_to_matrix(row[LEFT_TCP])
-            right = pose9_to_matrix(row[RIGHT_TCP])
-            if self.task is not None:
-                self.gates.check_step(*previous, left, right)
-                previous = (left, right)
-            self.gates.check_workspace(left, right)
-            self.gates.check_inter_arm(left, right)
-            self.gates.check_displacement_from_home(left_home_m, right_home_m, left, right)
+        for index, row in enumerate(resampled):
+            try:
+                left = pose9_to_matrix(row[LEFT_TCP])
+                right = pose9_to_matrix(row[RIGHT_TCP])
+                if official:
+                    self.gates.check_finite_pair(left, right)
+                if official or self.task is not None:
+                    self.gates.check_step(*previous, left, right)
+                    previous = (left, right)
+                self.gates.check_workspace(left, right)
+                self.gates.check_inter_arm(left, right)
+                self.gates.check_displacement_from_home(left_home_m, right_home_m, left, right)
+            except SafetyGateError as exc:
+                if official:
+                    raise SafetyGateError(exc.gate, f"output frame {index}: {str(exc).partition(': ')[2]}") from exc
+                raise
 
         self._plan = ReplayPlan(
             frames20=resampled, yaw_rad=float(used_yaw), home20=home20,

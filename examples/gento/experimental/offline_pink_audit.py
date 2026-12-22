@@ -17,7 +17,7 @@ HIGH = np.array([3.1067, 2.0944, 3.1067, 1.0472, 3.1067, 1.0472, 1.5708])
 HZ = 300
 STEP = np.full(7, np.deg2rad(180 / HZ))
 HOME = np.array([[0, .3, 0, -1.2, 0, .3, 0], [0, -.3, 0, -1.2, 0, -.3, 0]])
-RECIPE = Path(__file__).parent / 'recipes/tianji-marvin.template.yaml'
+RECIPE = Path(__file__).resolve().parents[1] / 'recipes/tianji-marvin.template.yaml'
 
 
 def fk(q):

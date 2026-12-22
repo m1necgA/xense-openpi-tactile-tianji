@@ -18,7 +18,7 @@ def audit(path, sha):
         raise ValueError(f"input changed: {path}")
     backend = MockTianjiBackend()
     homes = (backend.left_tcp, backend.right_tcp)
-    recipe = Path(__file__).parent/'recipes/tianji-marvin.template.yaml'
+    recipe = Path(__file__).resolve().parents[1]/'recipes/tianji-marvin.template.yaml'
     agent = TianjiReplayAgent(SafetyGates(SafetyConfig.from_yaml(recipe)), speed_scale=1.)
     table = pd.read_parquet(path, columns=['episode_index', 'frame_index', 'observation.state', 'action'])
     for ep, group in table.groupby('episode_index'):

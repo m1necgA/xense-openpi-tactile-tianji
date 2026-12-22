@@ -1,21 +1,57 @@
-# Gento × Xense XTac-UMI × N0-VTLA (Offline Integration Branch)
+# 天机 Gento × 千觉 XTac-UMI · 双臂 TCP 重定向与离线回放
 
-**2026-12-22 · 310 集开发集复核**　独立锚定有 9 集入选，保留示教间距并重基姿态有 8 集入选，全部重合。两者均为离线候选。 [完整报告](docs/gento/results/2026-12-22/Gento-Retarget-Replay.md)
+**分支 `1222-2031` · 2026-12-22 20:31 CST 快照**　仅离线研究，真机 **NO-GO**，正式留出集 **CLOSED**。
 
-> **STATUS: SIMULATION / OFFLINE ONLY — REAL HARDWARE NO-GO**
-> 本分支（`feat/align-xense-official-gento`）保持官方 `XenseRobotics-AI/xense-openpi@89d8298` 核心训练框架（`src/`、`packages/`）零改动，聚焦于 **Tianji Gento 双臂 TCP 笛卡尔 Retarget、安全门离线 Replay、IK 可达性诊断与 N0-VTLA 协议适配**。
-> Primary execution route: `XTac-UMI TCP → Gento World TCP → world_to_sdk → submit_cartesian` (IK is offline validation only).
+目前能把千觉示教转换为左右臂世界 TCP 轨迹，用天机双臂模型离线计算关节角，再回算 FK 验证。原来两种映射都中途失解的 10 集，经模拟躯干运动和局部腕部修正，**两路各有 10/10 集可算完整，5/10 集同时通过两路单轴筛查和固定 Home 位移检查**。这 10 集用于调试及选参，结果只描述这个开发子集。完整求解不代表控制器能跟踪，也不代表抓取成功。
 
-| 文档 / 入口 | 说明 / Description |
+## 哪些代码来自哪里
+
+| 来源 | 文件与职责 |
 |---|---|
-| [`docs/gento/00_PROJECT_STATUS.md`](docs/gento/00_PROJECT_STATUS.md) | 项目总状态、7 级证据就绪度矩阵与全部文档导航 |
-| [`docs/gento/04_RETARGET.md`](docs/gento/04_RETARGET.md) | **TCP 笛卡尔 Retarget 数学公式、源码链接与双臂搬运数值示例** |
-| [`docs/gento/05_IK_AND_REACHABILITY.md`](docs/gento/05_IK_AND_REACHABILITY.md) | Pink C++ 与厂商 SDK 连续 IK 首次失败归因及消融对比 |
-| [`docs/gento/07_N0_VTLA_INTEGRATION.md`](docs/gento/07_N0_VTLA_INTEGRATION.md) | N0-VTLA 29D `RelRot`、Fail-Closed 客户端与 PyTorch 禁用 RTC 契约 |
-| [`docs/gento/08_EXPERIMENT_RESULTS.md`](docs/gento/08_EXPERIMENT_RESULTS.md) | 严格分母隔离的离线实验汇总（[4090A](docs/gento/results/4090a_offline_ik_summary.json) / [4090B](docs/gento/results/4090b_offline_audit_summary.json) / Mac 310-ep） |
-| [`docs/gento/11_ROADMAP.md`](docs/gento/11_ROADMAP.md) | 下一阶段 P0–P3 路线图（现场标定、`BD67` 耦合限位、TOPP-RA V2） |
-| [`CHANGES_VS_HENGDONG.md`](CHANGES_VS_HENGDONG.md) | 原 Hengdong vs Xense 官方 vs 本分支改造全对照 |
-| [`examples/gento/README.md`](examples/gento/README.md) | 离线干跑、QA、Retarget 与关节审计入口 |
+| Hengdong 原仓 | [原始基线 8c287ec](https://github.com/HengdongTech/xense-openpi-tactile-tianji/tree/8c287ece1) 提供天机接入背景、历史 ROS 入口及 UMI 方案。当前交付沿用本项目 [73225a6](https://github.com/m1necgA/xense-openpi-tactile-tianji/commit/73225a6613e9946f4ca484d8f3c4c94185dc78e5) 的离线分支，旧入口不参与实验。|
+| 千觉 Xense 原代码 | [xense-openpi 89d8298](https://github.com/XenseRobotics-AI/xense-openpi/tree/89d8298f403b7febb7bf606f32e040cf7a7a4192) 的 `src/`、`packages/` 保持相同 Git tree。[rebase_umi_dataset.py](examples/xtac_umi_bi_flexiv_rizon4_rt/rebase_umi_dataset.py) 的 `rebase_vectors` 负责逐手首帧重基，[gripper_frame.py](examples/xtac_umi_bi_flexiv_rizon4_rt/gripper_frame.py) 提供位姿表达。Flexiv 轴向来自 [千觉相对位姿分支](https://github.com/XenseRobotics-AI/xense-openpi/blob/a83b79d56c1d42d2838a7d230736c13b436bd16e/examples/xtac_umi_bi_flexiv_rizon4_rt/policy_adapter.py)，仅作对照。|
+| 天机机械臂模型与 IK 依赖 | 使用千觉维护的 [libpytianji 16cd626](https://github.com/XenseRobotics-AI/libpytianji/tree/16cd626486b299216fded5f6edf61578f768b7ba) 的 Marvin M6 URDF、[PinkIKModel](https://github.com/XenseRobotics-AI/libpytianji/blob/16cd626486b299216fded5f6edf61578f768b7ba/src/pink_ik.cpp)、FK、单臂七关节 Active Set QP。求解内核由上游提供。本分支没有打包厂商闭源 SDK、驱动或控制器。|
+| 本项目新增或改写 · 映射和回放 | [replay.py](examples/gento/replay.py) 检查数据并执行 Mock 回放，[replay_agent.py](examples/gento/replay_agent.py) 调用上游重基并转换到统一世界系，[task_geometry.py](examples/gento/task_geometry.py) 检查分阶段双手约束。[scan_home.py](examples/gento/scan_home.py) 和 [axis_control.py](examples/gento/axis_control.py) 构造配对对照。|
+| 本项目新增 · 分层运动规划 | [body_pink.cpp](examples/gento/fkstudy/body_pink.cpp) 是调用上游 Pink 的离线批处理封装。[body_study.py](examples/gento/fkstudy/body_study.py) 生成模拟躯干运动并执行双臂筛查，[pivot.py](examples/gento/fkstudy/pivot.py) 做跨平台支点敏感性对照，[wrist_feedback.py](examples/gento/fkstudy/wrist_feedback.py) 做独立 FK 和腕部反馈分析。|
+| 本项目新增 · 故障定位和局部修正 | [肩腕距离](examples/gento/fkstudy/wrist_geometry.py)、[前臂方向](examples/gento/fkstudy/forearm.py)、[EP17](examples/gento/fkstudy/step17.py)、[EP6](examples/gento/fkstudy/ep6.py)、[EP13](examples/gento/fkstudy/ep13.py) 研究固定 TCP 下的可达性、解分支和冗余运动。项目代码由团队定义方案与验收条件，使用 Codex 等工具辅助实现与复核。|
+
+## 从示教到关节轨迹
+
+1. 读取 LeRobot 示教，主数据为 29D、30 Hz、mirrored-v1。Head-0 输入已消除初始头显 yaw，禁止重复旋转。保留手腕相对旋转。
+2. **fold** 逐手对齐各自的 FK Home，可能改变双手初始间距。**shared** 只统一平移双手，原始姿态下左臂首帧 0/23 有解。**axis** 保持 shared 的指尖位置，逐集给左右手各设一个固定旋转，使首帧方向与 Home 对齐。这只是虚拟工具对照。
+3. 模拟左右基座位于世界系 Y 轴 ±220 mm，初始中点固定为原点。躯干运动时保持世界目标不动，逐 tick 用 `inv(T_W_base_i(t)) @ T_W_TCP_i(t)` 得到单臂局部目标。当前工具偏置为零，尚未实测。
+4. 从原始路点直接生成位置样条和旋转样条，五次时间映射平滑启停。0.25× 示教速度下以 300 Hz 离线采样，每个源间隔 40 tick。模拟身体先选择升降、俯仰、偏航，再分别解双臂，沿用上一有效关节解。尚未实现真实 17 轴联合控制。
+5. 单轴筛查要求全程有解、限位裕度为正、峰速 ≤180°/s、峰加速度 ≤450°/s²。另查双 TCP 间距 ≥180 mm 和距原固定 Home ≤350 mm。阈值为离线对照口径。
+
+## 结果分母
+
+| 开发集与阶段 | fold | axis |
+|---|---:|---:|
+| 310 集、86,966 帧中进入 IK | 22/310 | 23/310 |
+| 固定身体，完整求解 / 过筛 | 10 / 9 集 | 12 / 8 集 |
+| 模拟身体加单轴重试，完整求解 / 过筛 | 21 / 15 集 | 23 / 15 集 |
+| 仅取固定身体共同失解的 10 集，经过 EP17、EP6、EP13 逐集修正，完整求解 / 过筛 | 10 / 8 集 | 10 / 7 集 |
+
+最后一行每条路线共 125,730 个计划 tick。两路均过单轴筛查的 7 集为 1617 EP4、6、9、13、17、23、25。axis 中 EP4、9 仍越过固定 Home 位移限制，剩 **EP6、13、17、23、25**。另外 EP5、30、42 的 axis 目标也超距，固定原始世界目标时，单改 IK 无法消除这些位移违规。
+
+**EP13 反例**　固定身体时两路右臂分别在 tick 3053、3049 失解。保留分层身体轨迹，仅替换右臂 tick 2801–3699 的冗余运动，两路都完成 10,321 tick，最小单轴裕度分别为 1.039°、0.987°，峰加速度 326.73、338.31°/s²。假设的 J6/J7 耦合边界仍标出 519、497 个可疑 tick。需要同型号 SDK 验证 BD67 规则，当前无法确认实际耦合限位合规。
+
+**优先缺口**　实测躯干轴与肩部、工具外参，核实 J6/J7 耦合边界，验证接入退出、全臂碰撞、控制器跟踪和动力学。现有 500 mm 腰部支点是模拟假设。400/500/600 mm 三档对照使用冻结的身体动作，不能与逐集重新选参的结果混算。
+
+## 本地验证
+
+在仓库根目录使用已装 NumPy、SciPy、pandas、PyArrow、PyYAML、tyro、pytest 的 Python 环境。
+
+```bash
+export PYTHONPATH="$PWD:$PWD/examples/gento:$PWD/examples/gento/experimental"
+python -m pytest -q examples/gento/tests
+python examples/gento/replay.py --run examples/gento/runs/dry-run.yaml
+python docs/gento/results/2026-12-22/verify_summary.py
+```
+
+第一条运行回归测试，第二条用合成轨迹验证 Mock 零提交，第三条核对[固定身体历史报告](docs/gento/results/2026-12-22/Gento-Retarget-Replay.md)的 310 集摘要。三条命令都不会重跑全身 IK。
+
+[离线研究代码](examples/gento/fkstudy/) 依赖原实验目录结构、原始轨迹和中间收据。实际重新求解需要上游 Pinocchio/Eigen 环境和 Pink 封装，部分脚本使用 `_pink_ik_verify` 扩展。可用 `LIBPYTIANJI_DIR` 和 `XENSE_RELPOSE_DIR` 指向两个外部源码根目录。仓库不含个人采集数据、私有 NPZ 或远端调度脚本。原有 [Gento 文档](docs/gento/00_PROJECT_STATUS.md) 和下方千觉 README 保留作为背景，最新进展以上文为准。
 
 ---
 

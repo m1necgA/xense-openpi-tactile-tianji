@@ -71,3 +71,43 @@ class RetargetConfig:
             for side, contact in ((LEFT_TCP, self.contact_left), (RIGHT_TCP, self.contact_right)):
                 self.check(pose9_to_matrix(sampled[-1, side]),
                            transform(self.world_object) @ transform(contact), "terminal contact")
+
+
+def check_phases(world, phases):
+    """Audit an already sampled TCP pair on explicit half-open tick intervals."""
+    world = np.asarray(world, dtype=float)
+    if world.ndim != 4 or world.shape[1:] != (2, 4, 4) or not len(world):
+        raise ValueError("expected nonempty world[tick,arm,4,4]")
+    for pair in world:
+        for pose in pair:
+            transform(pose)
+    cursor = 0
+    fixed = grasp = None
+    for start, end, task in phases:
+        if (type(start) is not int or type(end) is not int or
+                start != cursor or not start < end <= len(world) or
+                not isinstance(task, RetargetConfig)):
+            raise ValueError("phases must partition ticks in order")
+        left, right = world[start:end].transpose(1, 0, 2, 3)
+        # Splitting a phase must not reset a persistent constraint.
+        if not task.fixed_left:
+            fixed = None
+        elif fixed is None:
+            fixed = left[0]
+        if fixed is not None:
+            task.check(left, fixed, f"fixed left from tick {start}")
+        if task.coupling_mode == "shared_rigid":
+            relative = np.linalg.inv(left) @ right
+            if grasp is None:
+                grasp = relative[0]
+            task.check(relative, grasp, f"rigid from tick {start}")
+        elif task.coupling_mode == "contact_constraint":
+            grasp = np.linalg.inv(transform(task.contact_left)) @ transform(task.contact_right)
+            for hand, contact in ((left, task.contact_left), (right, task.contact_right)):
+                task.check(hand, transform(task.world_object) @ transform(contact),
+                           f"contact from tick {start}")
+        else:
+            grasp = None  # free approach or release
+        cursor = end
+    if cursor != len(world):
+        raise ValueError("uncovered ticks")

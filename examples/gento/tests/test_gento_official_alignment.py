@@ -495,3 +495,194 @@ def test_25_world_frame_motion_is_preserved():
     out = frames.pose9_to_matrix(frames.rebase_poses(_pose9(moved), anchor, home, 0.0))
     np.testing.assert_allclose(out[:3, 3], home[:3, 3] + delta, atol=1e-9)
     np.testing.assert_allclose(out[:3, :3], world_rotation @ home[:3, :3], atol=1e-9)
+
+
+@pytest.mark.parametrize("width", [20, 29, 41])
+@pytest.mark.parametrize("angle", [np.pi - 1e-8, -np.pi + 1e-8, 0.72])
+def test_xense_offline_plan(width, angle, monkeypatch):
+    from examples.xtac_umi_bi_flexiv_rizon4_rt import rebase_umi_dataset as official
+
+    mock = gento_replay.MockTianjiBackend()
+    x = gento_replay.synthetic_episode(mock.left_tcp, mock.right_tcp)
+    x[:, 9], x[:, 19] = np.linspace(0, 1, len(x)), np.linspace(1, 0, len(x))
+    x = np.pad(x, ((0, 0), (0, width - 20)))
+    if width >= 29:
+        x[:, 20:29] = frames.matrix_to_pose9(_transform(official.rot_z(angle), [0, 0, 1]))
+    calls = []
+    original = official.rebase_vectors
+
+    def spy(*args):
+        calls.append(original(*args))
+        return calls[-1]
+
+    monkeypatch.setattr(official, "rebase_vectors", spy)
+    result = gento_replay.run_from_yaml(DRY_RUN, x, retarget="xense-session")
+    assert len(calls) == 1 and result["dry_run"]
+    assert result["submitted"] == result["backend_commands"] == 0
+    assert result["yaw_rad"] == pytest.approx(angle if width >= 29 else 0)
+    plan = result["plan"]
+    np.testing.assert_allclose(plan[::4], calls[0], atol=1e-12)
+    np.testing.assert_allclose(plan[0], result["home"], atol=1e-12)
+    np.testing.assert_allclose(plan[::4, [9, 19]], x[:, [9, 19]])
+    np.testing.assert_allclose(plan[-1, :3] - plan[0, :3], official.rot_z(-result["yaw_rad"])[:, 0] * .016,
+                               atol=1e-12)
+
+
+def test_xense_rejects_wrong_source_and_execution(tmp_path):
+    mock = gento_replay.MockTianjiBackend()
+    x = gento_replay.synthetic_episode(mock.left_tcp, mock.right_tcp)
+    with pytest.raises(ValueError, match="twice"):
+        gento_replay.run_from_yaml(DRY_RUN, x, retarget="xense-head0", yaw_rad=.1)
+    (tmp_path / "meta").mkdir()
+    (tmp_path / "meta/rebase.json").write_text("{}")
+    with pytest.raises(ValueError, match="already rebased"):
+        gento_replay.load_lerobot_episode(tmp_path, xense=True)
+    gates = safety_gates.SafetyGates(safety_gates.SafetyConfig(dry_run=False, execute=True))
+    agent = replay_agent.TianjiReplayAgent(gates, retarget="xense-session")
+    with pytest.raises(ValueError, match="offline mock"):
+        gento_replay.TianjiReplay(mock, gates, agent).run(x)
+    assert not mock.connected and not mock.commands
+    x[1, 0] += .06
+    with pytest.raises(safety_gates.SafetyGateError, match="translation step"):
+        gento_replay.run_from_yaml(DRY_RUN, x, retarget="xense-session")
+    head = frames.matrix_to_pose9(_transform(np.array([[0, 0, 1], [0, 1, 0], [-1, 0, 0]]), [0, 0, 0]))
+    with pytest.raises(ValueError, match="elevation"):
+        gento_replay.run_from_yaml(DRY_RUN, np.column_stack((x, np.tile(head, (len(x), 1)))), retarget="xense-session")
+
+
+@pytest.mark.parametrize("angle", [0., .6])
+def test_xense_local_world_roundtrip(tmp_path, angle):
+    from examples.xtac_umi_bi_flexiv_rizon4_rt import rebase_umi_dataset as official
+
+    cfg = safety_gates.SafetyConfig(speed_scale=1.)
+    cfg.T_world_left_base = _transform(official.rot_z(angle), [0, .22, 0])
+    cfg.T_world_right_base = _transform(official.rot_z(angle), [0, -.22, 0])
+    gates = safety_gates.SafetyGates(cfg)
+    local = _transform(np.eye(3), [.35, 0, .25])
+    x = gento_replay.synthetic_episode(local, local)
+    x[:, 10] += np.arange(len(x)) * .001
+    for i, row in enumerate(x):
+        row[3:9] = official.rot_z(.04 * i)[:, :2].T.ravel()
+    plans = []
+    for mode, yaw in (("gento", .3 - angle), ("xense-session", .3)):
+        agent = replay_agent.TianjiReplayAgent(gates, retarget=mode, yaw_rad=yaw)
+        mock = gento_replay.MockTianjiBackend(local, local)
+        plans.append(gento_replay.TianjiReplay(mock, gates, agent).run(x)["plan"])
+        assert not mock.commands
+    np.testing.assert_allclose(*plans, atol=1e-12)
+    trace = tmp_path / "trace"
+    gento_replay.write_trace(trace, {"plan": plans[1], "config": {"speed_scale": 1.}}, gates, len(x), 30)
+    sdk = np.fromfile(trace / "sdk.f64", "<f8").reshape(-1, 2, 4, 4)
+    np.testing.assert_allclose(sdk[0], np.stack([local, local]), atol=1e-12)
+    assert not np.array_equal(sdk, np.fromfile(trace / "world.f64", "<f8").reshape(sdk.shape))
+    for side, tcp in (("left", frames.LEFT_TCP), ("right", frames.RIGHT_TCP)):
+        world = frames.pose9_to_matrix(plans[1][:, tcp])
+        np.testing.assert_allclose(gates.world_to_sdk(side, world[0]), local, atol=1e-12)
+        expected = (x[:, tcp][:, :3] - x[0, tcp][:3]) @ official.rot_z(angle - .3).T
+        np.testing.assert_allclose(world[:, :3, 3] - world[0, :3, 3], expected, atol=1e-12)
+
+    cfg.T_world_right_base[:3, :3] = official.rot_z(-.8)
+    with pytest.raises(ValueError, match="parallel"):
+        agent.build_plan(x, local, local)
+    for base in (cfg.T_world_left_base, cfg.T_world_right_base):
+        base[:3, :3] = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]
+    with pytest.raises(ValueError, match="gravity"):
+        agent.build_plan(x, local, local)
+
+
+def test_xense_import_failure_is_explicit(monkeypatch):
+    import builtins
+
+    original = builtins.__import__
+
+    def without_official(name, *args, **kwargs):
+        if name == "examples.xtac_umi_bi_flexiv_rizon4_rt":
+            raise ModuleNotFoundError("missing dependency")
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_official)
+    assert gento_replay.run_from_yaml(DRY_RUN)["submitted"] == 0
+    with pytest.raises(ImportError, match="missing dependency"):
+        gento_replay.run_from_yaml(DRY_RUN, retarget="xense-session")
+
+
+def test_xense_lerobot_and_official_converter(tmp_path):
+    import json
+    import pandas as pd
+    from examples.xtac_umi_bi_flexiv_rizon4_rt import rebase_umi_dataset as official
+    from examples.xtac_umi_bi_flexiv_rizon4_rt.merge_robot_dataset import UMI_NAMES
+    from examples.xtac_umi_bi_flexiv_rizon4_rt.rebase_umi_dataset_test import _write_source
+
+    mock = gento_replay.MockTianjiBackend()
+    x = gento_replay.synthetic_episode(mock.left_tcp, mock.right_tcp)
+    x[:, 9] = np.linspace(.2, .8, len(x))
+    src = tmp_path / "src"
+    shifted = x.copy()
+    shifted[:, [0, 10]] += .04  # Below X03/X06 session split threshold.
+    _write_source(src, [x, shifted])
+    meta = src / "meta/info.json"
+    info = json.loads(meta.read_text())
+    info.update(tcp_frame_convention="mirrored-v1", fps=30)
+    for feature in info["features"].values():
+        feature["names"] = UMI_NAMES
+    meta.write_text(json.dumps(info))
+    official.main(official.Args(lerobot_home=tmp_path, src_repo_id="src", dst_repo_id="dst",
+                                left_home=(.35, .22, .25, 1, 0, 0, 0), right_home=(.35, -.22, .25, 1, 0, 0, 0)))
+    out = pd.read_parquet(tmp_path / "dst/data")
+    for ep in (0, 1):
+        loaded = gento_replay.load_lerobot_episode(src, ep, xense=True)
+        result = gento_replay.run_from_yaml(DRY_RUN, loaded, retarget="xense-session")
+        assert result["submitted"] == result["backend_commands"] == 0
+        track = out[out.episode_index == ep].sort_values("frame_index")
+        np.testing.assert_allclose(result["plan"][::4], x, atol=1e-7)
+        np.testing.assert_allclose(result["plan"][::4], np.stack(track["observation.state"]), atol=1e-7)
+        np.testing.assert_allclose(result["plan"][4::4], np.stack(track["action"])[:-1], atol=1e-7)
+    with pytest.raises(ValueError, match="already rebased"):
+        gento_replay.load_lerobot_episode(tmp_path / "dst", xense=True)
+    (src / "meta/merge.json").write_text("{}")
+    with pytest.raises(ValueError, match="already rebased"):
+        gento_replay.load_lerobot_episode(src, xense=True)
+    (src / "meta/merge.json").unlink()
+    # BiFlexiv places left_gripper.pos at 18, where UMI carries right_tcp.r6.
+    from examples.xtac_umi_bi_flexiv_rizon4_rt.merge_robot_dataset_test import ROBOT_NAMES
+    from examples.xtac_umi_bi_flexiv_rizon4_rt.merge_robot_dataset import dim_order
+
+    order = dim_order(UMI_NAMES, ROBOT_NAMES)
+    robot = x[:, np.argsort(order)]
+    assert not np.array_equal(robot[:, 9], x[:, 9])
+    np.testing.assert_array_equal(robot[:, order], x)
+    info["features"]["action"]["names"] = ROBOT_NAMES
+    meta.write_text(json.dumps(info))
+    with pytest.raises(ValueError, match="action layout"):
+        gento_replay.load_lerobot_episode(src, xense=True)
+    info["features"]["action"]["names"] = UMI_NAMES
+    info["features"]["observation.state"]["names"] = UMI_NAMES[10:] + UMI_NAMES[:10]
+    meta.write_text(json.dumps(info))
+    with pytest.raises(ValueError, match="layout"):
+        gento_replay.load_lerobot_episode(src, xense=True)
+
+    meta.write_text(json.dumps({**info, "tcp_frame_convention": "unknown"}))
+    with pytest.raises(ValueError, match="mirrored-v1"):
+        gento_replay.load_lerobot_episode(src, xense=True)
+    info["features"]["observation.state"]["names"] = UMI_NAMES
+    meta.write_text(json.dumps(info))
+    shard = src / "data/chunk-000/file-000.parquet"
+    table = pd.read_parquet(shard)
+    table["timestamp"] *= 2
+    table.to_parquet(shard)
+    with pytest.raises(ValueError, match="timestamp grid"):
+        gento_replay.load_lerobot_episode(src, xense=True)
+
+
+def test_head0_rejects_session_yaw_and_uses_no_second_rotation():
+    from examples.xtac_umi_bi_flexiv_rizon4_rt import rebase_umi_dataset as official
+
+    mock = gento_replay.MockTianjiBackend()
+    x = gento_replay.synthetic_episode(mock.left_tcp, mock.right_tcp)
+    head = frames.matrix_to_pose9(_transform(official.rot_z(.4), [0, 0, 0]))
+    session = np.column_stack((x, np.tile(head, (len(x), 1))))
+    with pytest.raises(ValueError, match="zero initial"):
+        gento_replay.run_from_yaml(DRY_RUN, session, retarget="xense-head0")
+    session[:, 20:29] = frames.matrix_to_pose9(np.eye(4))
+    result = gento_replay.run_from_yaml(DRY_RUN, session, retarget="xense-head0")
+    np.testing.assert_allclose(result["plan"][::4], x, atol=1e-12)

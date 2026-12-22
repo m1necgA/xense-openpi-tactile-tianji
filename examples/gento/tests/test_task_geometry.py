@@ -107,3 +107,39 @@ def test_tcp_boundary_rejects_bad_side_and_corrupt_calibration():
             gates.config.T_world_left_base = bad
             with pytest.raises(ValueError):
                 convert("left", pose())
+
+
+def test_segmented_tick_audit():
+    from task_geometry import check_phases
+    args = (np.eye(4), np.eye(4), .001, .1)
+    approach = RetargetConfig("object_frame", *args, fixed_left=True)
+    grasp = RetargetConfig("contact_constraint", *args, contact_left=pose(.22), contact_right=pose(-.22))
+    carry = RetargetConfig("shared_rigid", *args)
+    phases = [(0, 2, approach), (2, 5, grasp), (5, 8, carry)]
+    w = np.tile([pose(.22), pose(-.22)], (8, 1, 1, 1))
+    w[0, 1, 1, 3] -= .01
+    w[6:, :, 0, 3] += .01
+    check_phases(w, phases)
+    for tick, arm in [(1, 0), (3, 1), (6, 1)]:
+        bad = w.copy()
+        bad[tick, arm, 0, 3] += .002
+        with pytest.raises(SafetyGateError):
+            check_phases(bad, phases)
+    for invalid in [phases[:-1], phases[1:], phases+phases, [(False, 8, carry)]]:
+        with pytest.raises(ValueError):
+            check_phases(w, invalid)
+
+
+def test_phase_boundary_does_not_redefine_grasp_or_fixed_hand():
+    from task_geometry import check_phases
+    args = (np.eye(4), np.eye(4), .001, .1)
+    fixed = RetargetConfig("object_frame", *args, fixed_left=True)
+    free = RetargetConfig("object_frame", *args)
+    grasp = RetargetConfig("contact_constraint", *args, contact_left=pose(.22), contact_right=pose(-.22))
+    carry = RetargetConfig("shared_rigid", *args)
+    for before, after, arm in [(grasp, carry, 1), (carry, carry, 1), (fixed, fixed, 0)]:
+        w = np.tile([pose(.22), pose(-.22)], (5, 1, 1, 1))
+        w[2:, arm, 0, 3] += .002
+        with pytest.raises(SafetyGateError):
+            check_phases(w, [(0, 2, before), (2, 5, after)])
+        check_phases(w, [(0, 2, before), (2, 3, free), (3, 5, after)])
