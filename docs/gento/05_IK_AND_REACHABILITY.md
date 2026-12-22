@@ -1,5 +1,7 @@
 # 05 · 连续 IK 验证与可达性分析（IK & Reachability Validation）
 
+**1617 EP0 对照**　同一 FK Home 和 46.27 秒时长下，源点样条、启停平滑与收紧容差联合使用，峰值加速度从 4,855.76 降至 261.28°/s²。单集离线结果不代表其他轨迹或实机。 [完整报告](results/2026-12-22/Gento-Retarget-Replay.md)
+
 > **角色边界声明**：在当前架构中，**IK 仅用于离线可达性、关节限位、单步增量（`≤ 5°/步`）、角速度（`≤ 180°/s`）与加速度门控审计**；最终执行主路线仍为世界系 TCP 笛卡尔下发（`world_to_sdk → submit_cartesian`），**不改为关节轨迹直接下发**。
 > **证据等级**：`sim_cpp`（4090A C++ `PinkIKModel`）+ `offline_vendor_so`（4090B 厂商 `libGentoSDKPY.so` 沙箱，无实机连接）。
 

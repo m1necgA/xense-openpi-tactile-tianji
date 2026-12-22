@@ -1,5 +1,7 @@
 # 04 · TCP 笛卡尔 Retarget 数学原理与实现指南
 
+**逐手锚定与共享中点对照**　共同 8 集中，独立锚定使 5 集间距全程更宽、3 集更窄。扣除首帧偏差后，间距差的最大变化仍达 53.009 mm。 [完整报告](results/2026-12-22/Gento-Retarget-Replay.md)
+
 > **核心定位**：本文档面向具身智能与机器人控制工程师，使读者仅凭本说明与对应源码链接即可完整复现、验证并诊断 **XTac-UMI → Gento 世界系 TCP 笛卡尔 Retarget** 全部数学逻辑。
 > **状态声明**：`SIMULATION / OFFLINE ONLY — HARDWARE NO-GO`（主执行路线为世界系 TCP 下发 `world_to_sdk → submit_cartesian`，IK 仅用于离线验证）。
 

@@ -1,0 +1,14 @@
+{
+  "ticks": 13881,
+  "seconds": 46.266666666666666,
+  "mm": 9.999980156707272e-05,
+  "deg": 5.7287232725175694e-05,
+  "min_tcp_m": 0.202340864915061,
+  "nominal_single_axis_margin_deg": 18.680114835675383,
+  "peak_step_deg": 0.16003969286048844,
+  "peak_velocity_dps": 48.011907858146536,
+  "peak_accel_dps2": 261.2766481472532,
+  "peak_jerk_dps3": 4354.4777571454315,
+  "peak_accel_tick": 5200,
+  "hardware": false
+}

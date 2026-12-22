@@ -1,5 +1,7 @@
 # 00 · 项目状态与就绪度矩阵（Project Status & Readiness Matrix）
 
+**2026-12-22 更新**　310 集中 fold 有 22 集过几何门、10 集完成连续 IK、9 集入选。axis 的 8 个候选均与 fold 重合，追加固定 Home 检查后，1540 EP13 的 axis 接入方案需排除。 [完整报告](results/2026-12-22/Gento-Retarget-Replay.md)
+
 > **SIMULATION / OFFLINE ONLY — HARDWARE NO-GO**
 > 本项目当前严格处于离线验证与仿真验证阶段，正式留出数据保持 **CLOSED**，**禁止任何真机连接、解锁或运动指令下发**。
 
@@ -30,7 +32,7 @@
 | **世界系安全门与 Body-Lock** | 已实现 | `unit_test` | 109 passed（含对抗反例） | 严格布尔解析、未来时间戳拒绝、审批姿态/会话绑定均生效 | 仅查 TCP 点距与桌面 z，未查全臂连杆碰撞与 J6/J7 耦合 | [`examples/gento/safety_gates.py`](../../examples/gento/safety_gates.py) | 接入连杆胶囊碰撞与 `BD67` 耦合约束 |
 | **离线 Replay (`replay.py`)** | 已实现 dry-run 与 LeRobot v3 加载 | `unit_test` + `offline_real_data` | dry-run 17 帧 + 真实第 1 集 709 帧 | `submitted=0`；断连重连/混分片时间戳/Body-Lock 校验闭环 | `resample_poses` 为 C0 线性+SLERP，引发样条折角；`NativeTianjiController(simulate=True)` **BLOCKED** | [`examples/gento/replay.py`](../../examples/gento/replay.py) | 移除前置 C0 上采样，改 C2 样条 + TOPP-RA |
 | **多模式 Task Geometry** | 已实现核心类，合成测试通过 | `unit_test` | `test_task_geometry.py` | 拦截反射矩阵、非刚性漂移与误用执行模式 | 要求第 0 帧重合 `home` 且全集恒定相对位姿；真实数据缺物体坐标标注 | [`examples/gento/task_geometry.py`](../../examples/gento/task_geometry.py) | 拆分接近段 + 抓取时间窗约束 |
-| **离线 Retarget 与关节审计** | 已实现 | `unit_test` + `offline_real_data` + `sim_cpp` | Mac 310 集；4090A 23 集 | Mac 23/310 过模板门；4090A 17/23 过门、1/17 零 IK 失败；`audit_joints.py` 4/4 通过 | 结论强依赖未标定模板几何 (`tool_kine=0`) | [`examples/gento/audit_retarget.py`](../../examples/gento/audit_retarget.py), [`examples/gento/audit_joints.py`](../../examples/gento/audit_joints.py) | 注入 `201/213 mm` 工具偏置与真实外参复跑 |
+| **离线 Retarget 与关节审计** | 已实现 | `unit_test` + `offline_real_data` + `sim_cpp` | Mac 310 集；4090A 23 集 | 历史原速模板 23/310 过门；4090A 17/23 过门、1/17 零 IK 失败；`audit_joints.py` 4/4 通过 | 结论强依赖未标定模板几何 (`tool_kine=0`) | [`examples/gento/audit_retarget.py`](../../examples/gento/audit_retarget.py), [`examples/gento/audit_joints.py`](../../examples/gento/audit_joints.py) | 注入 `201/213 mm` 工具偏置与真实外参复跑 |
 | **厂商 SDK 离线运动学** | 离线研究脚本验证 | `offline_vendor_so` + `static_review` | 18 点往返 + 23 集（40-tick） | 18/18 往返通过（FK 差 `0.0038 mm`）；`0.05x` 下 8/23 过默认加速度门；无 `libMarvinSDK.so` | **无法无实机独立做控制器闭环仿真**；`BD67` 耦合公式待独立复算 | [08_EXPERIMENT_RESULTS.md](08_EXPERIMENT_RESULTS.md) | 独立复算 `BD67PP/NP/NN/PN` 耦合公式 |
 | **TacVerse QA 与 N0 数据适配** | 已实现哨兵分离与 Fail-Closed 客户端 | `unit_test` + `offline_real_data` | `n0_toolkit/` + 36 集实采 | `36/36` `ALL_NEG1` 归类 `UNREPORTED`（严格 QA 拒收）；重连清空缓存队列 | A800 真权重 `149591` 开环预测误差评估 **BLOCKED / 未跑** | [`examples/gento/n0_toolkit/`](../../examples/gento/n0_toolkit/README.md) | 补齐真权重前向与开环误差基线 |
 | **真实 Gento 硬件执行** | **禁用（NO-GO）** | `hardware`（未开始） | 0 | 禁止连接机器人、禁止解锁、禁止下发 | 缺现场 `.ini` 核对、外参标定、`/tj` 单主站验证与动力学验证 | [09_CALIBRATION.md](09_CALIBRATION.md) | 完成 P0 标定、Controller Sim 与独立准入评审 |

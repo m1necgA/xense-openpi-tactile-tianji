@@ -4,6 +4,27 @@
 > 完整脱敏 JSON 汇总见 [`docs/gento/results/4090a_offline_ik_summary.json`](results/4090a_offline_ik_summary.json) 与 [`docs/gento/results/4090b_offline_audit_summary.json`](results/4090b_offline_audit_summary.json)。
 > 所有结论明确标注状态：**`[confirmed]`（实测证实）**、**`[hypothesis]`（机制推测）**、**`[unknown]`（待现场/真机验证）**，绝不混用不同数据集分母。
 
+## 2026-12-22 · 310 集开发集离线对照
+
+[技术报告](results/2026-12-22/Gento-Retarget-Replay.md) · [逐集明细](results/2026-12-22/episodes.csv) · [候选清单](results/2026-12-22/shortlist.json) · [间距漂移](results/2026-12-22/drift.jsonl)
+
+| 方案 | 几何通过 | 首帧通过 | 完成 IK | 原批次候选 |
+|---|---:|---:|---:|---:|
+| 独立锚定 fold | 22 | 22 | 10 | 9 |
+| 共享中点 shared | 23 | 0 | 0 | 0 |
+| 共享位置、姿态重基 axis | 23 | 23 | 12 | 8 |
+
+三行都从同一批 310 集开始。axis 与 fold 重合 8 集，附加固定 Home 检查下 1540 EP13 的 axis 目标有 350 个采样点超距。下文原速模板和早期 23 集缓存是历史对照，不能与本轮合并。
+
+从仓库根目录复核已发布的统计与文件完整性，无需机器人或 GPU。
+
+```bash
+cd docs/gento/results/2026-12-22
+shasum -a 256 -c SHA256SUMS
+python3 verify_summary.py
+```
+
+
 ---
 
 ## 1. 当前实验通过漏斗与分母隔离图

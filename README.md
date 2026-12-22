@@ -1,5 +1,7 @@
 # Gento × Xense XTac-UMI × N0-VTLA (Offline Integration Branch)
 
+**2026-12-22 · 310 集开发集复核**　独立锚定有 9 集入选，保留示教间距并重基姿态有 8 集入选，全部重合。两者均为离线候选。 [完整报告](docs/gento/results/2026-12-22/Gento-Retarget-Replay.md)
+
 > **STATUS: SIMULATION / OFFLINE ONLY — REAL HARDWARE NO-GO**
 > 本分支（`feat/align-xense-official-gento`）保持官方 `XenseRobotics-AI/xense-openpi@89d8298` 核心训练框架（`src/`、`packages/`）零改动，聚焦于 **Tianji Gento 双臂 TCP 笛卡尔 Retarget、安全门离线 Replay、IK 可达性诊断与 N0-VTLA 协议适配**。
 > Primary execution route: `XTac-UMI TCP → Gento World TCP → world_to_sdk → submit_cartesian` (IK is offline validation only).

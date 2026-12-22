@@ -1,5 +1,7 @@
 # Gento × Xense XTac-UMI Offline Replay, Retargeting & Safety Framework
 
+**2026-12-22 离线实验**　对比 FK Home、共享中点和姿态重基。实验配置未写入默认回放路径。 [完整报告](../../docs/gento/results/2026-12-22/Gento-Retarget-Replay.md)
+
 > **STATUS: SIMULATION / OFFLINE ONLY — REAL HARDWARE NO-GO**
 > 统一工程文档与实测进展已迁至 **[`docs/gento/00_PROJECT_STATUS.md`](../../docs/gento/00_PROJECT_STATUS.md)**；主执行路线严格锁定为 **`XTac-UMI TCP → Gento World TCP → world_to_sdk → submit_cartesian`**（IK 仅用于离线可达性与连续性审计）。
 
