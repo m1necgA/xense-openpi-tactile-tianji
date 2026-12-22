@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 import argparse
+import json
 from dataclasses import dataclass
 from pathlib import Path
 import time
@@ -23,11 +24,12 @@ import numpy as np
 
 from task_geometry import RetargetConfig
 from body_lock import BodyLockError, BodyLockReceipt, verify_body_lock_receipt
-from replay_agent import TianjiReplayAgent
+from replay_agent import RETARGET_MODES, TianjiReplayAgent
 from safety_gates import SafetyConfig, SafetyGateError, SafetyGates, load_yaml
 from tianji_frames import (
     LEFT_TCP,
     RIGHT_TCP,
+    SOURCE_DIMS,
     matrix_to_pink_pose,
     matrix_to_pose9,
     pose9_to_matrix,
@@ -179,7 +181,7 @@ def merge_config(run_cfg: dict[str, Any], recipe_cfg: dict[str, Any]) -> dict[st
     return merged
 
 
-def load_lerobot_episode(dataset_dir: str | Path, episode_index: int = 0) -> np.ndarray:
+def load_lerobot_episode(dataset_dir: str | Path, episode_index: int = 0, *, xense: bool = False) -> np.ndarray:
     """Load one episode's ``observation.state`` [T, 20|29|41] from a LeRobot v3 dataset.
 
     Rejects duplicate frame indices, missing/gapped frame indices, non-monotonic
@@ -188,6 +190,12 @@ def load_lerobot_episode(dataset_dir: str | Path, episode_index: int = 0) -> np.
     import pyarrow.parquet as pq
 
     root = Path(dataset_dir)
+    if xense:
+        if (root / "meta/rebase.json").exists() or (root / "meta/merge.json").exists():
+            raise ValueError("dataset is already rebased")
+        info = json.loads((root / "meta/info.json").read_text())
+        if info.get("tcp_frame_convention") != "mirrored-v1" or info.get("fps") != 30:
+            raise ValueError("Xense LeRobot replay requires mirrored-v1 and 30 Hz")
     data_dir = root / "data"
     parquet_files = sorted(data_dir.rglob("*.parquet"))
     if not parquet_files:
@@ -237,6 +245,28 @@ def load_lerobot_episode(dataset_dir: str | Path, episode_index: int = 0) -> np.
     arr = np.stack([item[2] for item in rows], axis=0)
     if not np.all(np.isfinite(arr)):
         raise ValueError(f"episode {target_ep} observation.state contains NaN/Inf")
+    if xense:
+        if frame_indices[0] != 0 or not timestamps:
+            raise ValueError("Xense requires frame zero and timestamps")
+        from examples.xtac_umi_bi_flexiv_rizon4_rt.merge_robot_dataset import TCP_AXES, UMI_NAMES
+
+        if not np.allclose(ts_arr - ts_arr[0], np.arange(len(arr)) / info["fps"], atol=1e-4, rtol=0):
+            raise ValueError("timestamp grid does not match 30 Hz")
+        expected = UMI_NAMES.copy()
+        if arr.ndim != 2 or arr.shape[1] not in SOURCE_DIMS:
+            raise ValueError("Xense requires 20D, 29D or 41D states")
+        if arr.shape[1] >= 29:
+            expected.extend(f"head.{field}" for field in TCP_AXES)
+        # The official converter transforms both columns using the same slices.
+        features = info["features"]
+        for key in ("observation.state", "action"):
+            if key == "action" and key not in features:
+                continue  # State-only replay never synthesizes actions.
+            feature = features.get(key, {})
+            names = feature.get("names")
+            if (feature.get("shape") != [arr.shape[1]] or not isinstance(names, list)
+                    or len(names) != arr.shape[1] or names[:len(expected)] != expected):
+                raise ValueError(f"unexpected Xense {key} layout")
     return arr
 
 
@@ -294,6 +324,10 @@ class TianjiReplay:
     ) -> dict[str, Any]:
         rate_hz = float(self.fps if fps is None else fps)
         period_s = 1.0 / rate_hz
+        if self.agent.retarget != "gento" and (
+            type(self.backend) is not MockTianjiBackend or not self.gates.config.dry_run or self.gates.config.execute
+        ):
+            raise ValueError("Xense requires the offline mock dry run")
         if self.agent.task is not None and (self.gates.config.can_dispatch or not isinstance(self.backend, MockTianjiBackend)):
             raise ValueError("coupled replay requires the offline mock dry run")
         self.backend.connect()
@@ -399,11 +433,42 @@ class TianjiReplay:
             self.backend.disconnect()
 
 
+def write_trace(directory: Path, result: dict, gates: SafetyGates, source_count: int, fps: float) -> None:
+    """Export only a fully checked mock plan. Time is scheduled, not measured."""
+    from scipy.spatial.transform import Rotation
+
+    plan = result["plan"]
+    speed = result["config"]["speed_scale"]
+    frame = np.arange(len(plan))
+    source = np.minimum(frame * speed, source_count - 1)
+    if source[-1] != source_count - 1 or not np.all(np.isfinite(plan)):
+        raise ValueError("invalid replay endpoint or non-finite plan")
+    world = np.stack([pose9_to_matrix(plan[:, tcp]) for tcp in (LEFT_TCP, RIGHT_TCP)], axis=1)
+    sdk = np.empty_like(world)
+    back = np.empty_like(world)
+    for arm, side in enumerate(("left", "right")):
+        for i, pose in enumerate(world[:, arm]):
+            sdk[i, arm] = gates.world_to_sdk(side, pose)
+            back[i, arm] = gates.sdk_to_world(side, sdk[i, arm])
+    np.testing.assert_allclose(back, world, atol=1e-12, rtol=0)
+    mm = 1000 * np.linalg.norm(back[..., :3, 3] - world[..., :3, 3], axis=-1)
+    delta = world[..., :3, :3].swapaxes(-1, -2) @ back[..., :3, :3]
+    deg = np.degrees(Rotation.from_matrix(delta.reshape(-1, 3, 3)).magnitude()).reshape(-1, 2)
+    directory.mkdir()
+    world.astype("<f8").tofile(directory / "world.f64")
+    sdk.astype("<f8").tofile(directory / "sdk.f64")
+    np.savetxt(directory / "frames.csv", np.column_stack((frame, frame / fps, source, source / 30,
+               plan[:, [9, 19]], mm, deg)), delimiter=",", comments="",
+               header="frame,time_s,source_index,source_s,left_grip,right_grip,left_mm,right_mm,left_deg,right_deg")
+
+
 def run_from_yaml(
     run: str | Path,
     episode: np.ndarray | None = None,
     *,
+    trace_dir: Path | None = None,
     yaw_rad: float | None = None,
+    retarget: str = "gento",
     body_lock_receipt: BodyLockReceipt | dict[str, Any] | str | Path | None = None,
     require_body_lock: bool = True,
     expected_body_targets: dict[str, float] | None = None,
@@ -424,8 +489,11 @@ def run_from_yaml(
             raise ValueError("coupled replay requires an explicit episode")
     elif "task_geometry" in merged:
         raise ValueError("task geometry requires an explicit coupled mode")
-    agent = TianjiReplayAgent(gates, yaw_rad=yaw_rad, task=task)
+    agent = TianjiReplayAgent(gates, yaw_rad=yaw_rad, task=task, retarget=retarget)
     replay = TianjiReplay(backend, gates, agent=agent)
+    if trace_dir is not None and (retarget == "gento" or episode is None
+                                  or merged.get("runtime_hz") != replay.fps):
+        raise ValueError("trace requires Xense episode and matching 30 Hz runtime")
     if episode is None:
         episode = synthetic_episode(backend.left_tcp, backend.right_tcp)
     result = replay.run(
@@ -443,6 +511,10 @@ def run_from_yaml(
         "min_tcp_distance_m": gates.config.min_tcp_distance_m,
     }
     result["backend_commands"] = len(backend.commands)
+    if trace_dir is not None:
+        if not result["dry_run"] or gates.config.execute or result["submitted"] or backend.commands:
+            raise RuntimeError("trace requires zero mock submissions")
+        write_trace(trace_dir, result, gates, len(episode), replay.fps)
     return result
 
 
@@ -451,14 +523,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run", default=str(RUNS_DIR / "dry-run.yaml"))
     parser.add_argument("--episode-npy", default=None, help="Optional [T, 20|29|41] .npy episode")
     parser.add_argument("--dataset-dir", default=None, help="Optional LeRobot v3 dataset directory")
+    parser.add_argument("--trace-dir", type=Path, help="New directory for checked Xense dry-run TCP samples")
     parser.add_argument("--episode-index", type=int, default=0, help="Episode index inside --dataset-dir")
+    parser.add_argument("--retarget", choices=RETARGET_MODES, default="gento")
     parser.add_argument("--yaw-rad", type=float, default=None, help="Explicit pure-yaw alignment override (rad)")
     parser.add_argument("--body-lock-receipt", default=None, help="JSON receipt produced by body_lock.py")
     args = parser.parse_args(argv)
     if args.episode_npy is not None and args.dataset_dir is not None:
         raise SystemExit("Pass either --episode-npy or --dataset-dir, not both")
     if args.dataset_dir is not None:
-        episode = load_lerobot_episode(args.dataset_dir, args.episode_index)
+        episode = load_lerobot_episode(args.dataset_dir, args.episode_index, xense=args.retarget != "gento")
     elif args.episode_npy is not None:
         episode = np.load(args.episode_npy)
     else:
@@ -466,13 +540,15 @@ def main(argv: list[str] | None = None) -> int:
     result = run_from_yaml(
         args.run,
         episode,
+        trace_dir=args.trace_dir,
         yaw_rad=args.yaw_rad,
+        retarget=args.retarget,
         body_lock_receipt=args.body_lock_receipt,
     )
     print(
         f"backend=MockTianjiBackend(offline_only) dry_run={result['dry_run']} "
         f"submitted={result['submitted']} frames={len(result['plan'])} "
-        f"speed_scale={result['config']['speed_scale']}"
+        f"retarget={args.retarget} yaw_rad={result['yaw_rad']} speed_scale={result['config']['speed_scale']}"
     )
     if result["dry_run"] and result["submitted"] != 0:
         raise SystemExit("dry-run submitted commands; refusing to continue")

@@ -1,5 +1,7 @@
 # 00 · 项目状态与就绪度矩阵（Project Status & Readiness Matrix）
 
+> [2026-12-22 天机 × 千觉 Retarget 与 TCP Replay 实测](12_XENSE_RETARGET_REPLAY.md) · 单集离线轨迹已验证，首帧 IK 仍阻断。
+
 > **SIMULATION / OFFLINE ONLY — HARDWARE NO-GO**
 > 本项目当前严格处于离线验证与仿真验证阶段，正式留出数据保持 **CLOSED**，**禁止任何真机连接、解锁或运动指令下发**。
 
