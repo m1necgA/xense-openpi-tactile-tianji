@@ -1,0 +1,8 @@
+{"id": "xtac-umi-g1-1042-261214_44", "n": 2521, "low": 0, "axis_max_abs": 0.0, "fold_min": -36.384822677757825, "fold_max": -35.144298084124955, "tick": 2520, "peak_low": false, "low_max_abs": null}
+{"id": "xtac-umi-g1-1540-261214_13", "n": 12281, "low": 5962, "axis_max_abs": 0.0, "fold_min": 36.043663552821386, "fold_max": 91.321446596204, "tick": 11714, "peak_low": false, "low_max_abs": 85.96952252868567}
+{"id": "xtac-umi-g1-1540-261214_31", "n": 10681, "low": 5442, "axis_max_abs": 0.0, "fold_min": 39.03887205451218, "fold_max": 86.7524644575077, "tick": 8704, "peak_low": true, "low_max_abs": 86.7524644575077}
+{"id": "xtac-umi-g1-1617-261214_0", "n": 13881, "low": 1881, "axis_max_abs": 0.0, "fold_min": -63.881879951062615, "fold_max": -51.52754546248491, "tick": 9034, "peak_low": false, "low_max_abs": 61.406873153070876}
+{"id": "xtac-umi-g1-1617-261214_11", "n": 8161, "low": 2641, "axis_max_abs": 0.0, "fold_min": 11.070475011286646, "fold_max": 36.10879822522048, "tick": 8132, "peak_low": false, "low_max_abs": 31.961754321244257}
+{"id": "xtac-umi-g1-1617-261214_16", "n": 11081, "low": 2401, "axis_max_abs": 0.0, "fold_min": 48.857609489502124, "fold_max": 80.2101846410007, "tick": 9998, "peak_low": false, "low_max_abs": 77.76192870741994}
+{"id": "xtac-umi-g1-1617-261214_24", "n": 7881, "low": 2401, "axis_max_abs": 0.0, "fold_min": -14.786158385591364, "fold_max": -0.02099090658816749, "tick": 3993, "peak_low": true, "low_max_abs": 14.786158385591364}
+{"id": "xtac-umi-g1-1617-261214_48", "n": 12441, "low": 3922, "axis_max_abs": 0.0, "fold_min": 20.33438634017881, "fold_max": 38.18293119841394, "tick": 11398, "peak_low": false, "low_max_abs": 37.26101098644966}

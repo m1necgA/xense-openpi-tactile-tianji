@@ -23,7 +23,7 @@ finally:
 
 一次调用里同时请求，保证两个输出来自同一帧。
 
-离线也能算：用 `Sensor.createSolver(...)` 创建求解器，先用无载荷的校正图 `calibrateSensor(rectify_image=...)`，再对每帧传 `rectify_image=`。XTac-UMI 数据集落盘的是 `rectify` 流，参考图取每个 episode 的第一帧。
+离线也能算：用 `Sensor.createSolver(...)` 创建求解器，先用无载荷的校正图 `calibrateSensor(rectify_image=...)`，再对每帧传 `rectify_image=`。XTac-UMI 数据集默认落盘的是 `rectify` 流，不落盘 `Force` / `ForceResultant`。官方 `difference` 基线在传感器 connect / init，不是 episode 第一帧。若第一帧已经接触，按「episode 第一帧」做参考会把接触力整段减掉。只有先证明该帧空载，才能把它当参考图。
 
 ## 原理
 
@@ -90,7 +90,7 @@ f = force.reshape(-1, 3) * node_area  # node_area: 标量或 (H*W, 1)
 | `Force` 是节点力还是面力密度 | 自己求和的前三个分量和 `ForceResultant` 的前三个比 |
 | `Force` 和 `Mesh3DInit` / `Mesh3D` 是否同一套网格 | 打印两者的 shape |
 
-XTac-UMI PC 版修正过视触觉画面方向，旧数据左右镜像，接触点和剪切方向都反了。从旧数据集重算合力时，$F_x$ 或 $F_y$ 以及相关力矩的符号会跟着反。
+XTac-UMI PC 驱动在 0.1.6 把 `to_landscape` 从 `np.transpose` 改成顺时针 90°。旧库触觉图相对新库左右镜像。驱动只旋转图像通道，不旋转 SDK 的 `Force` / `Marker2D`。SDK 当场读出的合力仍在 SDK 原生坐标系。若从已经落盘的旧 `rectify` 事后重算，图像是镜像的，由图像推出的剪切符号会反；这不等于驱动把力向量也镜像了。旧集修复是整图左右翻转一次，并禁止与未翻转的新库混用。
 
 ## 可信度
 

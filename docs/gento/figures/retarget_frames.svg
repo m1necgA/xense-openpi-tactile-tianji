@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 500" width="1080" height="500" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1e293b"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+    </marker>
+    <style>
+      .h1 { font-size: 17px; font-weight: 700; fill: #0f172a; }
+      .h2 { font-size: 14px; font-weight: 700; fill: #0f172a; }
+      .txt { font-size: 11.5px; fill: #1e293b; }
+      .mono { font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fill: #0f172a; }
+      .panel { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; rx: 10; }
+      .eq { fill: #eff6ff; stroke: #2563eb; stroke-width: 1.8; rx: 8; }
+      .warn { fill: #fef2f2; stroke: #dc2626; stroke-width: 1.5; rx: 8; }
+    </style>
+  </defs>
+
+  <rect width="1080" height="500" fill="#ffffff"/>
+  <text x="24" y="32" class="h1">XTac-UMI -> Gento World TCP Coordinate Frames &amp; Mathematical Mapping</text>
+
+  <!-- Left panel: UMI Frame -->
+  <rect x="24" y="52" width="320" height="270" class="panel"/>
+  <text x="40" y="76" class="h2">1. XTac-UMI Source Space (U)</text>
+  <text x="40" y="96" class="txt">• Right-handed, metres, +Z up (taccap-collector)</text>
+  <text x="40" y="114" class="txt">• Head0 +X axis -> horizontal yaw psi0</text>
+  <text x="40" y="132" class="txt">• Each hand anchored at t=0: (p_umi(0), R_umi(0))</text>
+  <!-- UMI trajectory curve -->
+  <circle cx="90" cy="245" r="5" fill="#2563eb"/>
+  <text x="72" y="266" class="txt">p_umi(0)</text>
+  <path d="M 90 245 Q 150 175 245 205" stroke="#2563eb" stroke-width="2.5" fill="none" marker-end="url(#arr-blue)"/>
+  <circle cx="245" cy="205" r="5" fill="#2563eb"/>
+  <text x="218" y="192" class="txt">p_umi(t)</text>
+  <line x1="90" y1="245" x2="238" y2="207" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr)"/>
+  <text x="145" y="248" class="mono">dp = p(t)-p(0)</text>
+  <!-- Head yaw arrow -->
+  <line x1="175" y1="158" x2="235" y2="158" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4,3"/>
+  <line x1="175" y1="158" x2="224" y2="132" stroke="#dc2626" stroke-width="2" marker-end="url(#arr-red)"/>
+  <text x="236" y="138" class="txt" fill="#dc2626">psi0 (yaw)</text>
+
+  <!-- Middle panel: Transform Eqs -->
+  <rect x="368" y="52" width="344" height="270" class="eq"/>
+  <text x="384" y="76" class="h2">2. Pure-Yaw 1:1 Rebase Equations</text>
+  <text x="384" y="104" class="mono">Rz = RotZ(-yaw)    (SO(3) horizontal)</text>
+  <text x="384" y="134" class="mono">p_robot(t) =</text>
+  <text x="396" y="154" class="mono">  p_home + Rz @ (p_umi(t) - p_umi(0))</text>
+  <text x="384" y="190" class="mono">R_robot(t) =</text>
+  <text x="396" y="210" class="mono">  Rz @ R_umi(t) @ R_umi(0)^T @ Rz^T @ R_home</text>
+  <line x1="384" y1="232" x2="696" y2="232" stroke="#93c5fd" stroke-width="1"/>
+  <text x="384" y="254" class="txt">• NO 6-DoF inv(T_head0) (preserves gravity)</text>
+  <text x="384" y="272" class="txt">• NO 461 mm spacing scale (1:1 metres)</text>
+  <text x="384" y="290" class="txt">• Independent L/R anchor unless shared_rigid</text>
+  <text x="384" y="308" class="txt">• World checks BEFORE world_to_sdk()</text>
+
+  <!-- Right panel: Robot World -> SDK -->
+  <rect x="736" y="52" width="320" height="270" class="panel"/>
+  <text x="752" y="76" class="h2">3. Gento World (W) -&gt; Arm Base (B)</text>
+  <text x="752" y="96" class="txt">• Trunk Z-up gravity frame W</text>
+  <text x="752" y="114" class="txt">• Start anchored to (p_home, R_home)</text>
+  <text x="752" y="132" class="txt">• world_to_sdk: inv(T_W_base) @ T_W_tcp</text>
+  <circle cx="810" cy="245" r="5" fill="#16a34a"/>
+  <text x="786" y="266" class="txt">p_home</text>
+  <path d="M 810 245 Q 895 190 970 218" stroke="#16a34a" stroke-width="2.5" fill="none" marker-end="url(#arr)"/>
+  <circle cx="970" cy="218" r="5" fill="#16a34a"/>
+  <text x="945" y="205" class="txt">p_robot(t)</text>
+  <rect x="770" y="280" width="252" height="28" fill="#dcfce7" stroke="#16a34a" rx="4"/>
+  <text x="782" y="298" class="mono">T_B_tcp = inv(T_W_base) @ T_W_tcp</text>
+
+  <!-- Bottom warning panel: Independent anchoring caveat -->
+  <rect x="24" y="344" width="1032" height="132" class="warn"/>
+  <text x="42" y="370" class="h2" fill="#991b1b">Key Geometric Caveats (Why Naive Independent Rebase Breaks Coupled Grasp / Hits IK Limits)</text>
+  <text x="42" y="394" class="txt">1. Inter-arm baseline replacement: d_robot(t) = (p_home_R - p_home_L) + Rz(-yaw)[d_human(t) - d_human(0)].</text>
+  <text x="58" y="412" class="txt">When human hand spacing != robot home spacing, relative bimanual distance changes linearly at offset -&gt; use shared_rigid / object_frame for rigid transport.</text>
+  <text x="42" y="434" class="txt">2. Head frame axis conflict across collection stacks: public block-to-box &amp; xense-taccap-lerobot store +Z forward (+X_col0 ~ -Z_world, 68-89 deg), triggering the 60 deg gate.</text>
+  <text x="42" y="456" class="txt">3. Static unreachability cannot be solved by slowing speed_scale (0.25x -&gt; 0.15x scales fail frames cleanly by 5/3 without reducing failure proportion).</text>
+
+  <line x1="344" y1="186" x2="368" y2="186" class="edge"/>
+  <line x1="712" y1="186" x2="736" y2="186" class="edge"/>
+</svg>

@@ -1,11 +1,25 @@
 #!/usr/bin/env python3
-"""Gento robot client, ported from openpi_tj_trian_New vla_client/openpi_client_gento.py.
+"""DEPRECATED / DO NOT RUN ON REAL HARDWARE
 
-The observation sent to the policy server is still the compressed quad image plus
-the 21D /tj state. Image splitting stays on the server.
+This ROS 2 `/tj` 21D joint client is frozen. It bypasses official libpytianji,
+defaults to publishing control commands, has no dry-run gate, no NaN reject,
+no workspace / table / inter-arm checks, and no watchdog or estop recovery.
+Do not start it on a powered robot.
+
+Safe replacement for offline plan checks:
+    python examples/gento/replay.py --run examples/gento/runs/dry-run.yaml
+
+The original source below is kept only so git history stays readable.
 """
 
 from __future__ import annotations
+
+if __name__ == "__main__":
+    raise SystemExit(
+        "DEPRECATED / DO NOT RUN ON REAL HARDWARE: examples/gento/main.py is frozen. "
+        "Use examples/gento/replay.py with dry_run=true. "
+        "See examples/gento/README.md."
+    )
 
 import argparse
 import collections
@@ -505,6 +519,11 @@ class GentoRosClient(Node):
 
 
 def main() -> None:
+    raise SystemExit(
+        "DEPRECATED / DO NOT RUN ON REAL HARDWARE: examples/gento/main.py is frozen. "
+        "Use examples/gento/replay.py with dry_run=true. "
+        "See examples/gento/README.md."
+    )
     args = parse_args()
     if args.action_rate <= 0.0:
         raise ValueError("--action-rate must be positive")

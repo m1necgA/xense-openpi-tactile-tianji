@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <style>
+      .title { font-size: 18px; font-weight: 700; fill: #0f172a; }
+      .sub { font-size: 12px; fill: #475569; }
+      .box-title { font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .box-text { font-size: 11px; fill: #1e293b; }
+      .done { fill: #dcfce7; stroke: #16a34a; stroke-width: 2; rx: 8; }
+      .offline { fill: #dbeafe; stroke: #2563eb; stroke-width: 2; rx: 8; }
+      .partial { fill: #fef9c3; stroke: #ca8a04; stroke-width: 2; rx: 8; }
+      .todo { fill: #f1f5f9; stroke: #64748b; stroke-width: 2; stroke-dasharray: 5,4; rx: 8; }
+      .nogo { fill: #fee2e2; stroke: #dc2626; stroke-width: 2.5; rx: 8; }
+      .edge { stroke: #334155; stroke-width: 1.8; fill: none; marker-end: url(#arrow); }
+      .dash { stroke: #64748b; stroke-width: 1.5; stroke-dasharray: 5,4; fill: none; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect width="1120" height="560" fill="#ffffff"/>
+  <text x="28" y="34" class="title">Gento × XTac-UMI × N0-VTLA System Architecture (SIMULATION / OFFLINE ONLY — HARDWARE NO-GO)</text>
+  <text x="28" y="54" class="sub">Primary execution route: XTac-UMI TCP -> Gento World TCP -> world_to_sdk -> submit_cartesian (IK is offline validation only)</text>
+
+  <!-- Legend -->
+  <rect x="28" y="70" width="16" height="14" class="done"/><text x="50" y="81" class="box-text">Implemented &amp; Unit-Tested</text>
+  <rect x="215" y="70" width="16" height="14" class="offline"/><text x="237" y="81" class="box-text">Offline Verified (Real Data / Sim)</text>
+  <rect x="440" y="70" width="16" height="14" class="partial"/><text x="462" y="81" class="box-text">Partial / Static Only</text>
+  <rect x="610" y="70" width="16" height="14" class="todo"/><text x="632" y="81" class="box-text">Planned (Roadmap V2)</text>
+  <rect x="780" y="70" width="16" height="14" class="nogo"/><text x="802" y="81" class="box-text">HARDWARE NO-GO</text>
+
+  <!-- Row 1: Data & Canonicalization -->
+  <rect x="28" y="110" width="210" height="92" class="offline"/>
+  <text x="40" y="132" class="box-title">1. XTac-UMI / LeRobot v3</text>
+  <text x="40" y="150" class="box-text">• 29D (L+R+Head) / 20D state</text>
+  <text x="40" y="166" class="box-text">• mirrored-v1 / 30 Hz</text>
+  <text x="40" y="182" class="box-text">• qa_tactile_gate.py (ALL_NEG1 gate)</text>
+
+  <rect x="275" y="110" width="235" height="92" class="done"/>
+  <text x="287" y="132" class="box-title">2. Frame Canonicalization</text>
+  <text x="287" y="150" class="box-text">• Col-wise rot6d -> SE(3) Gram-Schmidt</text>
+  <text x="287" y="166" class="box-text">• Head-0 pure horizontal yaw (&lt;=60 deg)</text>
+  <text x="287" y="182" class="box-text">• Rigid transform() + arm_base() checks</text>
+
+  <rect x="545" y="110" width="245" height="92" class="offline"/>
+  <text x="557" y="132" class="box-title">3. N0-VTLA Data &amp; Policy Path</text>
+  <text x="557" y="150" class="box-text">• RelRotDeltaActions / AbsoluteActions</text>
+  <text x="557" y="166" class="box-text">• Server metadata fail-closed + flush</text>
+  <text x="557" y="182" class="box-text">• RTC disabled (PyTorch TypeError guard)</text>
+
+  <rect x="825" y="110" width="265" height="92" class="partial"/>
+  <text x="837" y="132" class="box-title">4. Task Geometry Modes</text>
+  <text x="837" y="150" class="box-text">• independent (1:1 rebase + pure yaw)</text>
+  <text x="837" y="166" class="box-text">• shared_rigid / object_frame / contact</text>
+  <text x="837" y="182" class="box-text">  (synthetic tests; needs object anchors)</text>
+
+  <!-- Row 2: Retarget -> Safety -> Offline IK -> Replay -->
+  <rect x="28" y="255" width="245" height="106" class="offline"/>
+  <text x="40" y="277" class="box-title">5. TCP Retargeting (V1)</text>
+  <text x="40" y="295" class="box-text">• First-frame anchors (p_umi0, R_umi0)</text>
+  <text x="40" y="311" class="box-text">• Independent home (p_home, R_home)</text>
+  <text x="40" y="327" class="box-text">• 1:1 metres + SLERP resampling</text>
+  <text x="40" y="343" class="box-text">• tianji_frames.py / replay_agent.py</text>
+
+  <rect x="310" y="255" width="250" height="106" class="done"/>
+  <text x="322" y="277" class="box-title">6. World-Frame Safety Gates</text>
+  <text x="322" y="295" class="box-text">• Dry-run=true, execute=false default</text>
+  <text x="322" y="311" class="box-text">• Workspace AABB + table z &gt;= 0.03 m</text>
+  <text x="322" y="327" class="box-text">• Inter-arm &gt;= 0.18 m in World W</text>
+  <text x="322" y="343" class="box-text">• Watchdog, strict bool, body_lock receipt</text>
+
+  <rect x="595" y="255" width="240" height="106" class="offline"/>
+  <text x="607" y="277" class="box-title">7. Offline IK &amp; Joint Audit</text>
+  <text x="607" y="295" class="box-text">• Validation ONLY (not trajectory cmd)</text>
+  <text x="607" y="311" class="box-text">• Pink C++ URDF + audit_joints.py</text>
+  <text x="607" y="327" class="box-text">• 5 deg/step, 180 deg/s, URDF limits</text>
+  <text x="607" y="343" class="box-text">• 4090A 23-ep: 17/23 TCP, 1/17 0-fail</text>
+
+  <rect x="870" y="255" width="220" height="106" class="partial"/>
+  <text x="882" y="277" class="box-title">8. SDK &amp; Replay Backend</text>
+  <text x="882" y="295" class="box-text">• world_to_sdk() -> SE(3) arm base</text>
+  <text x="882" y="311" class="box-text">• MockTianjiBackend (dry-run green)</text>
+  <text x="882" y="327" class="box-text">• SDK 00040701 static audit complete</text>
+  <text x="882" y="343" class="box-text">• Native simulate=True BLOCKED</text>
+
+  <!-- Row 3: V2 Roadmap & Hardware Boundary -->
+  <rect x="28" y="420" width="270" height="104" class="todo"/>
+  <text x="40" y="442" class="box-title">9. Field Calibration (P0 Roadmap)</text>
+  <text x="40" y="460" class="box-text">• Measured T_W_base_L/R &amp; T_W_headcam</text>
+  <text x="40" y="476" class="box-text">• Resolve 0/21 mm tool_kine conflict</text>
+  <text x="40" y="492" class="box-text">• Wrist/tactile mapping &amp; dual-master /tj</text>
+  <text x="40" y="508" class="box-text">• calibration_status != simulated/uncal</text>
+
+  <rect x="335" y="420" width="385" height="104" class="todo"/>
+  <text x="347" y="442" class="box-title">10. V2 Reachability-Aware Retargeting &amp; Full Sim (P1)</text>
+  <text x="347" y="460" class="box-text">• Multi-seed / arm-angle initialization &amp; home optimization</text>
+  <text x="347" y="476" class="box-text">• C2 spline / TOPP-RA trajectory optimization + J6/J7 coupling bounds</text>
+  <text x="347" y="492" class="box-text">• Object-frame approach/grasp/retreat windows</text>
+  <text x="347" y="508" class="box-text">• Complete offline controller + dynamics simulation</text>
+
+  <rect x="755" y="420" width="335" height="104" class="nogo"/>
+  <text x="767" y="442" class="box-title">11. Real Gento Hardware [HARDWARE NO-GO]</text>
+  <text x="767" y="460" class="box-text">• submit_cartesian (libpytianji + TacCap)</text>
+  <text x="767" y="476" class="box-text">• LOCKED: requires P0 calibration receipt,</text>
+  <text x="767" y="492" class="box-text">  full controller sim, and independent gate review</text>
+  <text x="767" y="508" class="box-text">• Do NOT connect or dispatch to robot</text>
+
+  <!-- Edges -->
+  <line x1="238" y1="156" x2="275" y2="156" class="edge"/>
+  <line x1="510" y1="156" x2="545" y2="156" class="edge"/>
+  <line x1="510" y1="176" x2="825" y2="176" class="dash"/>
+  <path d="M 392 202 L 392 228 L 150 228 L 150 255" class="edge"/>
+  <path d="M 957 202 L 957 228 L 150 228 L 150 255" class="dash"/>
+  <line x1="273" y1="308" x2="310" y2="308" class="edge"/>
+  <line x1="560" y1="308" x2="595" y2="308" class="edge"/>
+  <line x1="835" y1="308" x2="870" y2="308" class="edge"/>
+  <line x1="298" y1="472" x2="335" y2="472" class="dash"/>
+  <line x1="720" y1="472" x2="755" y2="472" class="dash"/>
+  <line x1="980" y1="361" x2="980" y2="420" class="dash"/>
+</svg>

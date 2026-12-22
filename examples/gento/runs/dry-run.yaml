@@ -1,0 +1,10 @@
+# Build and print a Tianji Gento replay plan. No target is sent.
+#   python examples/gento/replay.py --run examples/gento/runs/dry-run.yaml
+
+robot_recipe: tianji-marvin.template
+dry_run: true
+execute: false
+speed_scale: 0.25
+host: localhost
+port: 8000
+runtime_hz: 30.0
